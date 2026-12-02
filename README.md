@@ -1,5 +1,7 @@
 # hdslave Nexus
 
+> **Work in progress.**
+
 **An 8-voice polyphonic macro-oscillator synthesizer powered by all 24 Mutable Instruments Plaits models, as a CLAP plug-in for the Akai MPC Sample.**
 
 <table>
