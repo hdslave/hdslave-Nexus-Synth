@@ -31,7 +31,7 @@ HEADERS := $(wildcard src/*.h src/ui/*.h) $(VENDOR_HEADERS)
 VENDOR_OBJ := $(patsubst %.cc,$(OUT)/obj/%.o,$(VENDOR))
 OBJ := $(VENDOR_OBJ) $(OUT)/obj/plaits_voice.o
 
-.PHONY: all test bench clean fingerprint-update sanitize render sp16 sp16-test sp16-preview sp16-fingerprint-update
+.PHONY: all test bench clean fingerprint-update sanitize render sp16 sp16-test sp16-preview sp16-fingerprint-update sp16-neon-parity
 all: $(OUT)/Nexus.clap
 
 $(OUT)/obj/%.o: %.cc $(VENDOR_HEADERS) Makefile
@@ -151,6 +151,24 @@ sp16-test: $(OUT)/Nexus-sp16.clap $(OUT)/sp16/panel $(OUT)/sp16/host $(OUT)/sp16
 	$(SP16_RUN) $(OUT)/sp16/panel $(OUT)/Nexus-sp16.clap $(OUT)/sp16
 	$(SP16_RUN) $(OUT)/sp16/host $(OUT)/Nexus-sp16.clap $(OUT)/sp16
 	$(SP16_RUN) $(OUT)/sp16/fingerprint $(OUT)/Nexus-sp16.clap tests/fingerprint-sp16.txt > $(OUT)/sp16/fingerprint.log
+
+# The resampler's NEON loop stands in for the scalar one only where the FPSCR rounds as NEON does (nearest, flush to
+# zero). The build without NEON must match the fingerprints, and under rounding toward +infinity both builds must give
+# the same hashes (the NEON build falling back to the scalar loop).
+$(OUT)/sp16-vfp/nexus.o: src/nexus.cpp $(SP16_HEADERS) Makefile
+	@mkdir -p $(dir $@)
+	$(SP16_CXX) $(SP16_CXXFLAGS) $(SP16_FLAGS) -DNEXUS_NO_NEON $(WARN) -ffunction-sections -fdata-sections -c $< -o $@
+
+$(OUT)/Nexus-sp16-vfp.clap: $(SP16_VENDOR_OBJ) $(OUT)/sp16/obj/plaits_voice.o $(OUT)/sp16-vfp/nexus.o src/exports.map
+	$(SP16_CXX) $(SP16_CXXFLAGS) $(filter %.o,$^) $(LDFLAGS) -o $@
+
+sp16-neon-parity: $(OUT)/Nexus-sp16.clap $(OUT)/Nexus-sp16-vfp.clap $(OUT)/sp16/fingerprint
+	@mkdir -p $(OUT)/sp16
+	$(SP16_RUN) $(OUT)/sp16/fingerprint $(OUT)/Nexus-sp16-vfp.clap tests/fingerprint-sp16.txt > $(OUT)/sp16/neon-parity-nearest.txt
+	NEXUS_SP16_FPSCR=upward $(SP16_RUN) $(OUT)/sp16/fingerprint $(OUT)/Nexus-sp16-vfp.clap > $(OUT)/sp16/neon-parity-vfp.txt
+	NEXUS_SP16_FPSCR=upward $(SP16_RUN) $(OUT)/sp16/fingerprint $(OUT)/Nexus-sp16.clap > $(OUT)/sp16/neon-parity-neon.txt
+	cmp $(OUT)/sp16/neon-parity-vfp.txt $(OUT)/sp16/neon-parity-neon.txt
+	@echo "SP-16 NEON parity: $$(wc -l < $(OUT)/sp16/neon-parity-neon.txt) renders rounding upward match the build without NEON"
 
 sp16-fingerprint-update: $(OUT)/Nexus-sp16.clap $(OUT)/sp16/fingerprint
 	$(SP16_RUN) $(OUT)/sp16/fingerprint $(OUT)/Nexus-sp16.clap > tests/fingerprint-sp16.txt

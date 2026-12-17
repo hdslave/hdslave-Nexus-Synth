@@ -18,7 +18,14 @@
     key and velocity scaling. With some patches that note was silent.
 - `stmlib/dsp/*.py` (table generators) were not copied.
 
-The SP-16 edition (`make sp16`, ARMv7-A) compiles the same sources with no further change. Like the MPC build it
+The SP-16 edition (`make sp16`, ARMv7-A) compiles the same sources with one further change. Like the MPC build it
 defines `TEST`, so stmlib's ARM inline assembly (`Clip16`, `ClipU16`, `Sqrt`) and its `.ramtext` section are not used.
+
+- `stmlib/utils/random.h`, `random.cc`: on 32-bit ARM only, the `thread_local` random state is defined inline in the
+  header (`static inline thread_local`) instead of in `random.cc`. Every voice's render reads and writes it many times;
+  defined in another file, accesses went through a thread-local wrapper and `__tls_get_addr` (in the worst block
+  measured, eight voices of model 18 under qemu-arm, 3,992 calls fell to 649). Defined inline, the compiler reaches it
+  directly. The state, its start value (0x21) and every draw are the same, so the output is the same to the bit. The
+  MPC build (64-bit ARM) keeps the original definition.
 
 Nothing else in `plaits/` or `stmlib/` is changed. Nexus's own adaptation of Plaits' voice is `src/plaits_voice.*`.

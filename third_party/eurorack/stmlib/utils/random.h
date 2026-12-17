@@ -55,7 +55,13 @@ class Random {
   }
 
  private:
+#if defined(__arm__)
+  // 32-bit ARM (the SP-16 edition): defined here with its constant value, so
+  // no translation unit calls a thread-local init wrapper on each access.
+  static inline thread_local uint32_t rng_state_ = 0x21;
+#else
   static thread_local uint32_t rng_state_;
+#endif
 
   DISALLOW_COPY_AND_ASSIGN(Random);
 };

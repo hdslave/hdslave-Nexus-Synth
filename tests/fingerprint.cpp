@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <dlfcn.h>
 #include <map>
@@ -181,6 +182,16 @@ std::vector<Scenario> scenarios()
 int main (int argc, char** argv)
 {
     if (argc < 2) { std::fprintf (stderr, "usage: fingerprint PLUGIN.clap [EXPECTED.txt]\n"); return 2; }
+#if defined(__arm__)
+    // NEXUS_SP16_FPSCR=upward renders with the FPSCR rounding toward +infinity, where NEON (always to nearest) may not
+    // stand in for the scalar unit: `make sp16-neon-parity` compares those hashes with a build without NEON.
+    if (const char* mode = std::getenv ("NEXUS_SP16_FPSCR"); mode != nullptr && std::strcmp (mode, "upward") == 0)
+    {
+        unsigned fpscr = 0;
+        asm volatile (".fpu neon\nvmrs %0, fpscr" : "=r"(fpscr));
+        asm volatile (".fpu neon\nvmsr fpscr, %0" ::"r"((fpscr & ~(3u << 22)) | (1u << 22)));
+    }
+#endif
     void* library = dlopen (argv[1], RTLD_NOW | RTLD_LOCAL);
     const auto* entry = library ? static_cast<const clap_plugin_entry*> (dlsym (library, "clap_entry")) : nullptr;
     if (entry == nullptr || ! entry->init (argv[1])) { std::printf ("FAIL cannot load %s\n", argv[1]); return 1; }

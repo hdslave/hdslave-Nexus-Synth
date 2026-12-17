@@ -21,6 +21,12 @@
 #include <memory>
 #include <vector>
 
+// The SP-16 edition (32-bit ARM with NEON) runs the resampler's taps on NEON when the FPSCR rounds as NEON always does.
+#if defined(NEXUS_SP16) && defined(__arm__) && defined(__ARM_NEON) && ! defined(NEXUS_NO_NEON)
+#define NEXUS_NEON 1
+#include <arm_neon.h>
+#endif
+
 namespace nexus
 {
 constexpr int maxVoices = 8;
@@ -178,11 +184,28 @@ struct Svf
     void clear() { s1 = s2 = 0.0f; }
 };
 
+#ifdef NEXUS_NEON
+// NEON always rounds to nearest and flushes subnormals to zero; the scalar unit follows the FPSCR. Where the two agree
+// (FZ set, as the block's FlushDenormals sets it, and round to nearest), the same products and sums in the same order
+// give the same bits on either.
+inline bool neonRoundsLikeScalar()
+{
+    uint32_t fpscr;
+    asm volatile ("vmrs %0, fpscr" : "=r"(fpscr));
+    constexpr uint32_t flush = 1u << 24, rounding = 3u << 22;
+    return (fpscr & (flush | rounding)) == flush;
+}
+#endif
+
 // 48 kHz to the host's rate: a polyphase windowed sinc, its phases interpolated. It reads a mirrored ring (each sample
 // written twice, a ring apart) so a window's taps are always contiguous, four at a time.
 class Resampler
 {
 public:
+#ifdef NEXUS_NEON
+    // Taken once a block, before its first output (the FPSCR does not change inside the block).
+    void useNeon (bool on) { neon = on; }
+#endif
     typedef float Four __attribute__ ((vector_size (16)));
 
     void prepare (uint32_t hostRate)
@@ -249,6 +272,29 @@ public:
             const float* b = a + taps;
             const float* xl = &ringL[first & mask];
             const float* xr = &ringR[first & mask];
+#ifdef NEXUS_NEON
+            if (neon)
+            {
+                // The loop below, lane for lane: each tap's weight va + (vb - va) * t, then acc += w * x, each product
+                // and sum rounded (VMLA does not fuse), and the four lanes summed (0 + 1) + (2 + 3).
+                const float32x4_t tt = vdupq_n_f32 (t);
+                float32x4_t nl = vdupq_n_f32 (0.0f), nr = vdupq_n_f32 (0.0f);
+                for (int j = 0; j < taps; j += 4)
+                {
+                    const float32x4_t va = vld1q_f32 (a + j), vb = vld1q_f32 (b + j);
+                    const float32x4_t w = vmlaq_f32 (va, vsubq_f32 (vb, va), tt);
+                    nl = vmlaq_f32 (nl, w, vld1q_f32 (xl + j));
+                    nr = vmlaq_f32 (nr, w, vld1q_f32 (xr + j));
+                }
+                const float32x2_t pl = vpadd_f32 (vget_low_f32 (nl), vget_high_f32 (nl));
+                const float32x2_t pr = vpadd_f32 (vget_low_f32 (nr), vget_high_f32 (nr));
+                l = vget_lane_f32 (pl, 0) + vget_lane_f32 (pl, 1);
+                r = vget_lane_f32 (pr, 0) + vget_lane_f32 (pr, 1);
+                num += internalRate;
+                while (num >= rate) num -= rate, ++index;
+                return;
+            }
+#endif
             Four accL = { 0, 0, 0, 0 }, accR = { 0, 0, 0, 0 };
             for (int j = 0; j < taps; j += 4)
             {
@@ -280,6 +326,9 @@ private:
     static constexpr int phases = 128;
     uint32_t rate = internalRate;
     bool identity = true;
+#ifdef NEXUS_NEON
+    bool neon = false;
+#endif
     int half = 0, taps = 0;
     uint64_t num = 0, index = 0;
     std::vector<float> table;
@@ -390,6 +439,9 @@ public:
     // Renders the host block (its events were stamped before).
     void render (float* left, float* right, uint32_t frames)
     {
+#ifdef NEXUS_NEON
+        resampler.useNeon (neonRoundsLikeScalar());
+#endif
         for (uint32_t n = 0; n < frames; ++n)
         {
             while (rendered <= resampler.needs())

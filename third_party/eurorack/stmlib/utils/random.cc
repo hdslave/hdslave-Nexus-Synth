@@ -30,7 +30,9 @@
 
 namespace stmlib {
 
+#if !defined(__arm__)
 /* static */
 thread_local uint32_t Random::rng_state_ = 0x21;
+#endif
 
 }  // namespace stmlib
