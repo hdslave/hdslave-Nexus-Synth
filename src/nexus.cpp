@@ -218,12 +218,10 @@ int keyOf (Plugin& p, const clap_event_note& n, bool forget)
 {
     if (n.key >= 0 && n.key < 128)
     {
-#ifdef NEXUS_SP16
         // An id the key's note no longer has names an older note of the key, which a newer one (another id) took over:
-        // its off, choke or expression leaves the newer note alone. The SP-16 standard asks a plug-in to keep several
-        // notes of one key apart by id; hdslaveOS sends id -1, so this would not change the MPC edition.
+        // its off, choke or expression leaves the newer note alone (both editions since 0.1.10; hdslaveOS and MIDI
+        // send id -1, which this never ignores).
         if (n.note_id >= 0 && p.noteIds.of[n.key] >= 0 && p.noteIds.of[n.key] != n.note_id) return -2;
-#endif
         if (forget) p.noteIds.of[n.key] = -1;
         return n.key;
     }

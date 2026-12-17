@@ -1143,6 +1143,23 @@ void testThird()
         CHECK (level (out.l, 48000.0, hz (64), 24000, 36000) < 0.002);
         CHECK (rms (out.l, 24000, 36000) < 1e-4); // nothing else left either
     }
+    // Two notes of one key told apart by id (since 0.1.10 in both editions): the older note's off or choke leaves the
+    // newer one playing, the newer one's ends the key. An off with id -1 (hdslaveOS, MIDI) ends the key as before.
+    {
+        auto late = [] (std::vector<Cue> ends) {
+            Instance a;
+            std::vector<Cue> c = sine ({ P (0, env1Release, 0), OnId (0, 60, 10, 1.0), OnId (480, 60, 11, 1.0) });
+            c.insert (c.end(), ends.begin(), ends.end());
+            const auto out = a.render (24000, c);
+            return rms (out.l, 19200, 24000);
+        };
+        const double older = late ({ OffId (960, 60, 10) }), both = late ({ OffId (960, 60, 10), OffId (1440, 60, 11) });
+        const double plain = late ({ OffId (960, 60, -1) }), olderChoke = late ({ ChokeId (960, 60, 10) });
+        const double newerChoke = late ({ ChokeId (960, 60, 11) });
+        if (older <= 0.01 || olderChoke <= 0.01)
+            std::printf ("  an older id's end stopped the newer note: off %.6f, choke %.6f\n", older, olderChoke);
+        CHECK (older > 0.01 && both < 1e-4 && plain < 1e-4 && olderChoke > 0.01 && newerChoke < 1e-4);
+    }
     // A choke and All Sound Off fade within a block instead of stepping to zero: at nine places along a 110 Hz cycle
     // (40 degrees apart), no sample-to-sample step past a quarter of the level (a cut at the crest steps the whole
     // level).

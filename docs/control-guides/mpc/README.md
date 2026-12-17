@@ -2,7 +2,7 @@
 
 Play 24 macro-oscillator models with polyphonic voices, envelopes and assignable modulation.
 
-Interface version **0.1.9**. Use Minus and Plus for pages. Turn the wheel to select a control, then change it with K1 or push and turn the wheel.
+Interface version **0.1.10**. Use Minus and Plus for pages. Turn the wheel to select a control, then change it with K1 or push and turn the wheel.
 
 [![Nexus on MPC Sample with labeled controls](overview.webp)](overview.webp)
 

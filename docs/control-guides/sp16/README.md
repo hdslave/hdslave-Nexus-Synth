@@ -3,7 +3,7 @@
 Play 24 macro-oscillator models as a polyphonic synthesizer, with two envelopes, two LFOs, a cycling envelope, a
 random source, a filter and two modulation matrices.
 
-Interface version **0.1.9-sp16.1**, for DriftOS's `org.sixteen.screen/2` page (and `/1` on older hosts). The six
+Interface version **0.1.10-sp16.1**, for DriftOS's `org.sixteen.screen/2` page (and `/1` on older hosts). The six
 encoders play the six cards along the bottom. Not yet run on an SP-16.
 
 [![The MODEL tab: the model grid, the model's name and its six macros](panel-model.png)](panel-model.png)
@@ -16,7 +16,8 @@ encoders play the six cards along the bottom. Not yet run on an SP-16.
   bank on screen.
 - **The selector:** turning it steps through the models (past the last one back to the first); pushing it steps
   through the tabs.
-- **The model** and the eight voice lights stay at the top right on every tab.
+- **The model** and the four voice lights stay at the top right on every tab. The SP-16 edition has four voices (the
+  MPC edition eight): NOTES and UNISON go up to 4, and a project saved with more opens with 4.
 
 ## Changing a value
 
