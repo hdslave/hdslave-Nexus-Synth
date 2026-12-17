@@ -1,11 +1,20 @@
 // Nexus: Plaits' 24 models as a CLAP synthesizer for the Akai MPC Sample, with voices, envelopes, LFOs and two
 // modulation matrices. This file is the CLAP side: the factory, ports, parameters, state, presets, notes and MIDI,
 // Melodee's screen page and the process call. The sound is in engine.h and plaits_voice.*; the page in screen.h.
+// Built with NEXUS_SP16 it is the SP-16 edition: the same engine, parameters, presets and state, with the SP-16's page
+// (sp16.h, sp16_clap.h) and encoder pages in place of Melodee's page.
 #include "engine.h"
 #include "melodee_screen.h"
 #include "params.h"
 #include "presets.h"
+#ifdef NEXUS_SP16
+#include "sp16.h"
+#include <sixteen/screen-v1.h>
+#include <sixteen/screen.h>
+#include <memory>
+#else
 #include "screen.h"
+#endif
 
 #include <clap/clap.h>
 
@@ -46,6 +55,10 @@ struct RowBits
     void clear() { for (auto& w : word) w.store (0, std::memory_order_relaxed); }
 };
 
+#ifdef NEXUS_SP16
+#include "sp16_edits.h"
+#endif
+
 struct Plugin
 {
     clap_plugin clap {};
@@ -62,7 +75,13 @@ struct Plugin
     const clap_host_latency* hostLatency = nullptr;
     // Melodee's page. Values it sets are told to the host from the next process or flush (outgoing).
     const melodee_screen_host_t* hostScreen = nullptr;
+#ifdef NEXUS_SP16
+    // The SP-16's page and the edits it makes (sp16_clap.h).
+    sp16::Panel panel { values, telemetry };
+    sp16glue::Editor editor;
+#else
     Screen screen { values, telemetry };
+#endif
     RowBits outgoing;
     bool valuesMoved = false;
     uint32_t shownNotes = 0, shownSounding = 0;
@@ -96,6 +115,10 @@ bool pushValue (const clap_output_events* out, uint32_t time, clap_id id, double
     e.value = value;
     return out->try_push (out, &e.header);
 }
+
+#ifdef NEXUS_SP16
+#include "sp16_clap.h"
+#endif
 
 // The values the page set, told to the host (its copy, its automation and its knobs follow). Retried if the queue is
 // full.
@@ -195,6 +218,12 @@ int keyOf (Plugin& p, const clap_event_note& n, bool forget)
 {
     if (n.key >= 0 && n.key < 128)
     {
+#ifdef NEXUS_SP16
+        // An id the key's note no longer has names an older note of the key, which a newer one (another id) took over:
+        // its off, choke or expression leaves the newer note alone. The SP-16 standard asks a plug-in to keep several
+        // notes of one key apart by id; hdslaveOS sends id -1, so this would not change the MPC edition.
+        if (n.note_id >= 0 && p.noteIds.of[n.key] >= 0 && p.noteIds.of[n.key] != n.note_id) return -2;
+#endif
         if (forget) p.noteIds.of[n.key] = -1;
         return n.key;
     }
@@ -279,6 +308,9 @@ void handle (Plugin& p, const clap_event_header* e)
 void paramsFlush (const clap_plugin* plugin, const clap_input_events* in, const clap_output_events* out)
 {
     auto& p = of (plugin);
+#ifdef NEXUS_SP16
+    p.editor.edits.send (p.host, in, out);
+#endif
     const uint32_t count = in != nullptr ? in->size (in) : 0;
     bool changed = false;
     p.engine.stamp (0);
@@ -343,6 +375,9 @@ void setAll (Plugin& p, const float* values)
         for (int i = 0; i < paramCount; ++i)
             p.applied[i] = values[i], p.engine.set ((uint32_t) i, values[i]);
     requestPaint (p);
+#ifdef NEXUS_SP16
+    editorLoaded (p);
+#endif
 }
 
 bool stateSave (const clap_plugin* plugin, const clap_ostream* stream)
@@ -381,6 +416,11 @@ bool stateLoad (const clap_plugin* plugin, const clap_istream* stream)
             loaded[index] = clampParam (paramTable[index], pair.value);
     }
     setAll (p, loaded);
+#ifdef NEXUS_SP16
+    // The host's copy of the values (and its encoder strip) follows the state at once.
+    if (p.hostParams != nullptr && p.hostParams->rescan != nullptr)
+        p.hostParams->rescan (p.host, CLAP_PARAM_RESCAN_VALUES);
+#endif
     return true;
 }
 
@@ -455,6 +495,9 @@ bool pluginInit (const clap_plugin* plugin)
     p.hostParams = static_cast<const clap_host_params*> (p.host->get_extension (p.host, CLAP_EXT_PARAMS));
     p.hostLatency = static_cast<const clap_host_latency*> (p.host->get_extension (p.host, CLAP_EXT_LATENCY));
     p.hostScreen = static_cast<const melodee_screen_host_t*> (p.host->get_extension (p.host, MELODEE_SCREEN_CLAP_HOST));
+#ifdef NEXUS_SP16
+    initEditor (p);
+#endif
     return true;
 }
 
@@ -509,6 +552,11 @@ struct FlushDenormals
     uint64_t saved;
     FlushDenormals() { asm volatile ("mrs %0, fpcr" : "=r"(saved)); asm volatile ("msr fpcr, %0" ::"r"(saved | (1ull << 24))); }
     ~FlushDenormals() { asm volatile ("msr fpcr, %0" ::"r"(saved)); }
+#elif defined(__arm__) && defined(__ARM_FP)
+    // 32-bit ARM (the SP-16): FPSCR's FZ, restored after the block as the host's DSP threads expect.
+    uint32_t saved;
+    FlushDenormals() { asm volatile ("vmrs %0, fpscr" : "=r"(saved)); asm volatile ("vmsr fpscr, %0" ::"r"(saved | (1u << 24))); }
+    ~FlushDenormals() { asm volatile ("vmsr fpscr, %0" ::"r"(saved)); }
 #elif defined(__SSE__)
     unsigned saved;
     FlushDenormals() { saved = __builtin_ia32_stmxcsr(); __builtin_ia32_ldmxcsr (saved | 0x8040); }
@@ -537,6 +585,9 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
         p.engine.transport (playing && placed, placed ? (double) t->song_pos_beats / (double) CLAP_BEATTIME_FACTOR : 0.0,
                             tempo ? std::min (std::max (t->tempo, 1.0), 1000.0) : 120.0);
     }
+#ifdef NEXUS_SP16
+    p.editor.edits.send (p.host, process->in_events, process->out_events);
+#endif
     if (p.mainChanged.exchange (false, std::memory_order_acquire))
         for (int i = 0; i < paramCount; ++i)
         {
@@ -559,6 +610,12 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
     // The page: a note, voices starting or ending, or a value the host moved; it paces its own animation after that.
     const uint32_t notes = p.telemetry.notes.load (std::memory_order_relaxed);
     const uint32_t sounding = p.telemetry.sounding.load (std::memory_order_relaxed);
+#ifdef NEXUS_SP16
+    // Without a host timer, the page's frames come from here: after a change, and while anything sounds.
+    if ((p.valuesMoved || notes != p.shownNotes || sounding != p.shownSounding || sounding != 0)
+        && ! p.editor.ticking.load (std::memory_order_relaxed))
+        askRedraw (p);
+#endif
     if (p.valuesMoved || notes != p.shownNotes || sounding != p.shownSounding)
     {
         p.shownNotes = notes, p.shownSounding = sounding;
@@ -569,6 +626,7 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
     return p.engine.quiet() && count == 0 ? CLAP_PROCESS_SLEEP : CLAP_PROCESS_CONTINUE;
 }
 
+#ifndef NEXUS_SP16
 // Melodee's screen ---------------------------------------------------------------------------------------------
 
 hdui::Host hostOf (const melodee_screen_frame_t* f)
@@ -647,6 +705,7 @@ void screenControls (const void* plugin, uint32_t ids[3])
 }
 
 const melodee_screen_t screenExtension { screenDraw, screenInput, screenControls };
+#endif
 
 // Delay and tail. The delay is the engine's (per host rate, set at activation). The tail never ends on its own at
 // the longest settings: measured, an inharmonic string still sounds at full level five minutes after its key, a
@@ -658,7 +717,14 @@ const clap_plugin_tail tailExtension { tailGet };
 
 const void* pluginExtension (const clap_plugin*, const char* id)
 {
+#ifdef NEXUS_SP16
+    if (std::strcmp (id, SIXTEEN_EXT_SCREEN) == 0) return &screen2;
+    if (std::strcmp (id, SIXTEEN_EXT_SCREEN_V1) == 0) return &screen1;
+    if (std::strcmp (id, CLAP_EXT_REMOTE_CONTROLS) == 0 || std::strcmp (id, CLAP_EXT_REMOTE_CONTROLS_COMPAT) == 0) return &remoteControls;
+    if (std::strcmp (id, CLAP_EXT_TIMER_SUPPORT) == 0) return &timerSupport;
+#else
     if (std::strcmp (id, MELODEE_SCREEN_CLAP) == 0) return &screenExtension;
+#endif
     if (std::strcmp (id, CLAP_EXT_LATENCY) == 0) return &latencyExtension;
     if (std::strcmp (id, CLAP_EXT_TAIL) == 0) return &tailExtension;
     if (std::strcmp (id, CLAP_EXT_PARAMS) == 0) return &paramsExtension;
@@ -669,7 +735,12 @@ const void* pluginExtension (const clap_plugin*, const char* id)
     return nullptr;
 }
 
+#ifdef NEXUS_SP16
+// The edits' queue asked for this when the host's output queue was full: flush again.
+void pluginMainThread (const clap_plugin* plugin) { wakeEditor (of (plugin)); }
+#else
 void pluginMainThread (const clap_plugin*) {}
+#endif
 
 // Factory -----------------------------------------------------------------------------------------------------
 

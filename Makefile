@@ -6,6 +6,12 @@
 #   make bench      build/bench: renders busy patches; tools/bench.sh counts their instructions
 #   make sanitize   the host tests against a build with AddressSanitizer and UBSan (any error stops it)
 #   make render     build/render: renders a note script (tests/render.cpp), for listening and comparing
+# The SP-16 edition (the same sources with NEXUS_SP16), in the SP-16 toolchain image (NEXUS_IMAGE=sp16-toolchain:gcc11-egl):
+#   make sp16                   build/Nexus-sp16.clap for the unit (ARMv7-A, Cortex-A9, NEON, softfp)
+#   make sp16-test              its glibc check, then under qemu-arm: the page's tests (tests/sp16.cpp), the host tests
+#                               (tests/host.cpp) and the sound's fingerprint against tests/fingerprint-sp16.txt
+#   make sp16-preview           an arm64 Linux copy for DriftOS's desktop preview, build/preview/data/driftos/Plugins/Nexus.clap
+#   make sp16-fingerprint-update  tests/fingerprint-sp16.txt again, after a change meant to change the sound
 CXX ?= g++
 OUT := build
 WARN := -Wall -Wextra -Werror
@@ -25,7 +31,7 @@ HEADERS := $(wildcard src/*.h src/ui/*.h) $(VENDOR_HEADERS)
 VENDOR_OBJ := $(patsubst %.cc,$(OUT)/obj/%.o,$(VENDOR))
 OBJ := $(VENDOR_OBJ) $(OUT)/obj/plaits_voice.o
 
-.PHONY: all test bench clean fingerprint-update sanitize render
+.PHONY: all test bench clean fingerprint-update sanitize render sp16 sp16-test sp16-preview sp16-fingerprint-update
 all: $(OUT)/Nexus.clap
 
 $(OUT)/obj/%.o: %.cc $(VENDOR_HEADERS) Makefile
@@ -78,6 +84,76 @@ $(OUT)/bench: tests/bench.cpp src/nexus.cpp $(OBJ) $(HEADERS) Makefile
 	$(CXX) $(CXXFLAGS) $(WARN) -g tests/bench.cpp $(OBJ) -o $@
 
 bench: $(OUT)/bench
+
+# --- The SP-16 edition ------------------------------------------------------------------------------------------------
+SP16_CXX ?= arm-linux-gnueabi-g++
+SP16_VERSION := 0.1.9-sp16.1
+SP16_OPT := -O3 -march=armv7-a -mtune=cortex-a9 -mfpu=neon -mfloat-abi=softfp -ffp-contract=fast -fno-math-errno -fno-trapping-math
+SP16_CXXFLAGS := $(BASE) $(SP16_OPT) -Wno-psabi
+SP16_FLAGS := -DNEXUS_SP16 -DNEXUS_VERSION='"$(SP16_VERSION)"' -Ithird_party/sp16plugins
+SP16_HEADERS := $(HEADERS) $(wildcard third_party/sp16plugins/sixteen/*.h)
+SP16_RUN ?= qemu-arm -cpu cortex-a9 -L /opt/sp16/sysroot
+# Test programs carry their C++ runtime, so they run under qemu with only the SP-16 sysroot's libc.
+SP16_TEST_FLAGS := -std=c++17 -O2 $(WARN) -Wno-psabi -Wno-stringop-overflow -isystem third_party/eurorack -Ithird_party/clap/include \
+                   -Ithird_party/sp16plugins -DTEST
+SP16_VENDOR_OBJ := $(patsubst %.cc,$(OUT)/sp16/obj/%.o,$(VENDOR))
+SP16_OBJ := $(SP16_VENDOR_OBJ) $(OUT)/sp16/obj/plaits_voice.o $(OUT)/sp16/obj/nexus.o
+PREVIEW_OBJ := $(patsubst %.cc,$(OUT)/preview/obj/%.o,$(VENDOR)) $(OUT)/preview/obj/plaits_voice.o $(OUT)/preview/obj/nexus.o
+
+sp16: $(OUT)/Nexus-sp16.clap
+sp16-preview: $(OUT)/preview/data/driftos/Plugins/Nexus.clap
+
+$(OUT)/sp16/obj/%.o: %.cc $(VENDOR_HEADERS) Makefile
+	@mkdir -p $(dir $@)
+	$(SP16_CXX) $(SP16_CXXFLAGS) -w -ffunction-sections -fdata-sections -c $< -o $@
+
+$(OUT)/sp16/obj/plaits_voice.o: src/plaits_voice.cc src/plaits_voice.h $(VENDOR_HEADERS) Makefile
+	@mkdir -p $(dir $@)
+	$(SP16_CXX) $(SP16_CXXFLAGS) $(WARN) -ffunction-sections -fdata-sections -c $< -o $@
+
+$(OUT)/sp16/obj/nexus.o: src/nexus.cpp $(SP16_HEADERS) Makefile
+	@mkdir -p $(dir $@)
+	$(SP16_CXX) $(SP16_CXXFLAGS) $(SP16_FLAGS) $(WARN) -ffunction-sections -fdata-sections -c $< -o $@
+
+$(OUT)/Nexus-sp16.clap: $(SP16_OBJ) src/exports.map
+	$(SP16_CXX) $(SP16_CXXFLAGS) $(SP16_OBJ) $(LDFLAGS) -o $@
+
+$(OUT)/preview/obj/%.o: %.cc $(VENDOR_HEADERS) Makefile
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -w -ffunction-sections -fdata-sections -c $< -o $@
+
+$(OUT)/preview/obj/plaits_voice.o: src/plaits_voice.cc src/plaits_voice.h $(VENDOR_HEADERS) Makefile
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) $(WARN) -ffunction-sections -fdata-sections -c $< -o $@
+
+$(OUT)/preview/obj/nexus.o: src/nexus.cpp $(SP16_HEADERS) Makefile
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) $(SP16_FLAGS) $(WARN) -ffunction-sections -fdata-sections -c $< -o $@
+
+$(OUT)/preview/data/driftos/Plugins/Nexus.clap: $(PREVIEW_OBJ) src/exports.map
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) $(PREVIEW_OBJ) $(LDFLAGS) -o $@
+
+$(OUT)/sp16/panel: tests/sp16.cpp tests/png.h src/params.h src/sp16.h $(wildcard third_party/sp16plugins/sixteen/*.h) Makefile
+	@mkdir -p $(dir $@)
+	$(SP16_CXX) $(SP16_TEST_FLAGS) tests/sp16.cpp -static-libstdc++ -static-libgcc -ldl -o $@
+
+$(OUT)/sp16/host: tests/host.cpp tests/wav.h tests/png.h $(SP16_HEADERS) Makefile
+	@mkdir -p $(dir $@)
+	$(SP16_CXX) $(SP16_TEST_FLAGS) -DNEXUS_SP16 tests/host.cpp -static-libstdc++ -static-libgcc -ldl -o $@
+
+$(OUT)/sp16/fingerprint: tests/fingerprint.cpp Makefile
+	@mkdir -p $(dir $@)
+	$(SP16_CXX) $(SP16_TEST_FLAGS) tests/fingerprint.cpp -static-libstdc++ -static-libgcc -ldl -o $@
+
+sp16-test: $(OUT)/Nexus-sp16.clap $(OUT)/sp16/panel $(OUT)/sp16/host $(OUT)/sp16/fingerprint
+	sp16-check-glibc $(OUT)/Nexus-sp16.clap
+	$(SP16_RUN) $(OUT)/sp16/panel $(OUT)/Nexus-sp16.clap $(OUT)/sp16
+	$(SP16_RUN) $(OUT)/sp16/host $(OUT)/Nexus-sp16.clap $(OUT)/sp16
+	$(SP16_RUN) $(OUT)/sp16/fingerprint $(OUT)/Nexus-sp16.clap tests/fingerprint-sp16.txt > $(OUT)/sp16/fingerprint.log
+
+sp16-fingerprint-update: $(OUT)/Nexus-sp16.clap $(OUT)/sp16/fingerprint
+	$(SP16_RUN) $(OUT)/sp16/fingerprint $(OUT)/Nexus-sp16.clap > tests/fingerprint-sp16.txt
 
 clean:
 	rm -rf $(OUT)

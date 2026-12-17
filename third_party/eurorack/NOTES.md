@@ -18,4 +18,7 @@
     key and velocity scaling. With some patches that note was silent.
 - `stmlib/dsp/*.py` (table generators) were not copied.
 
+The SP-16 edition (`make sp16`, ARMv7-A) compiles the same sources with no further change. Like the MPC build it
+defines `TEST`, so stmlib's ARM inline assembly (`Clip16`, `ClipU16`, `Sqrt`) and its `.ramtext` section are not used.
+
 Nothing else in `plaits/` or `stmlib/` is changed. Nexus's own adaptation of Plaits' voice is `src/plaits_voice.*`.

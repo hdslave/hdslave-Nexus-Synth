@@ -8,6 +8,9 @@
 #include "wav.h"
 #include "png.h"
 #include "../src/melodee_screen.h"
+#ifdef NEXUS_SP16
+#include <sixteen/screen.h>
+#endif
 #include "../src/params.h"
 #include "../src/presets.h"
 
@@ -274,7 +277,12 @@ void testDescription()
     CHECK (audio->get (a.plugin, 0, false, &ai) && ai.channel_count == 2);
     clap_note_port_info ni {};
     CHECK (notes && notes->get (a.plugin, 0, true, &ni) && (ni.supported_dialects & CLAP_NOTE_DIALECT_MIDI));
+#ifdef NEXUS_SP16
+    // The SP-16 edition has the SP-16 page (tests/sp16.cpp) instead of Melodee's.
+    CHECK (a.plugin->get_extension (a.plugin, SIXTEEN_EXT_SCREEN) != nullptr && a.plugin->get_extension (a.plugin, MELODEE_SCREEN_CLAP) == nullptr);
+#else
     CHECK (a.plugin->get_extension (a.plugin, MELODEE_SCREEN_CLAP) != nullptr);
+#endif
 }
 
 void testParams()
@@ -1238,6 +1246,7 @@ void testSleep()
     CHECK (a.statuses.back() == CLAP_PROCESS_SLEEP);
 }
 
+#ifndef NEXUS_SP16
 // The page: every page drawn, the wheel and Push edit, K1-K3 follow the control picked, nothing drawn while nothing
 // changes, frames while voices sound.
 void testScreen (const std::string& folder)
@@ -1329,6 +1338,8 @@ void testScreen (const std::string& folder)
     now += 100;
     CHECK (! paint());
 }
+#endif
+
 // Nothing a player reads names the hardware this follows: the description, parameter names, modules and page
 // labels, every choice text (not just each default), the page tabs and the macro role labels the page shows.
 // (Attribution lives in the README and THIRD_PARTY.md.)
@@ -1813,7 +1824,9 @@ int main (int argc, char** argv)
     run ("models", [&] { testModels (folder); });
     run ("modelswitch", testModelSwitch);
     run ("sleep", testSleep);
+#ifndef NEXUS_SP16
     run ("screen", [&] { testScreen (folder); });
+#endif
     run ("playertext", testPlayerText);
     run ("latencytail", testLatencyTail);
     run ("queueflood", testQueueFlood);
