@@ -136,7 +136,7 @@ $(OUT)/preview/data/driftos/Plugins/Nexus.clap: $(PREVIEW_OBJ) src/exports.map
 
 $(OUT)/sp16/panel: tests/sp16.cpp tests/png.h src/params.h src/sp16.h $(wildcard third_party/sp16plugins/sixteen/*.h) Makefile
 	@mkdir -p $(dir $@)
-	$(SP16_CXX) $(SP16_TEST_FLAGS) tests/sp16.cpp -static-libstdc++ -static-libgcc -ldl -o $@
+	$(SP16_CXX) $(SP16_TEST_FLAGS) -DNEXUS_SP16 tests/sp16.cpp -static-libstdc++ -static-libgcc -ldl -o $@
 
 $(OUT)/sp16/host: tests/host.cpp tests/wav.h tests/png.h $(SP16_HEADERS) Makefile
 	@mkdir -p $(dir $@)

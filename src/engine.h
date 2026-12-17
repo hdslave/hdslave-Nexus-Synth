@@ -1,5 +1,5 @@
-// Nexus's engine: eight Plaits voices, played as a polyphonic, mono or legato synthesizer with unison, two envelopes,
-// two LFOs, a cycling envelope, a random source, a filter and two modulation matrices.
+// Nexus's engine: eight Plaits voices (four in the SP-16 edition), played as a polyphonic, mono or legato synthesizer
+// with unison, two envelopes, two LFOs, a cycling envelope, a random source, a filter and two modulation matrices.
 //
 // Time: Plaits is written for 48 kHz and blocks of 12 samples, so the engine runs there whatever the host's rate:
 // everything (notes, parameters, envelopes, LFOs) moves on that clock, a block at a time, and the 48 kHz output is
@@ -29,7 +29,7 @@
 
 namespace nexus
 {
-constexpr int maxVoices = 8;
+constexpr int maxVoices = editionVoices;
 constexpr int block = (int) plaits::kBlockSize; // 12
 constexpr uint32_t internalRate = 48000;
 constexpr float controlRate = (float) internalRate / (float) block; // 4 kHz

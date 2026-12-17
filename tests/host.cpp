@@ -523,6 +523,41 @@ void testVoices()
     }
 }
 
+#ifdef NEXUS_SP16
+// The SP-16 edition has four voices: NOTES and UNISON go up to 4 (a saved 8 loads as 4), and a new note takes a voice
+// still ringing out once all four are busy, so no more than four ever render.
+void testFourVoices()
+{
+    using namespace ParamId;
+    Instance a;
+    for (uint32_t id : { (uint32_t) notes, (uint32_t) unison })
+    {
+        clap_param_info info {};
+        CHECK (a.params->get_info (a.plugin, id, &info) && info.min_value == 1.0 && info.max_value == 4.0);
+    }
+    CHECK (a.preset ("string-ensemble") && a.value (notes) == 4.0); // saved with NOTES 6
+    a.render (256, { P (0, unison, 8) });
+    CHECK (a.value (unison) == 4.0);
+    auto hz = [] (int k) { return 440.0 * std::pow (2.0, (k - 69) / 12.0); };
+    // Four keys let go into a long release, then a fifth: one of the four tails stops, the other three ring on.
+    const int keys[4] = { 57, 60, 64, 67 };
+    std::vector<Cue> c = sine ({ P (0, notes, 4), P (0, detune, 0), P (0, env1Release, envKnob (2000)) });
+    for (int k : keys) c.push_back (On (100, k, 1.0)), c.push_back (Off (4800, k));
+    c.push_back (On (9600, 71, 1.0));
+    Instance b;
+    const auto out = b.render (24000, c);
+    int ringing = 0, stopped = 0;
+    for (int k : keys)
+    {
+        const double l = level (out.l, 48000.0, hz (k), 14400, 24000);
+        ringing += l > 0.02, stopped += l < 0.002;
+    }
+    if (ringing != 3 || stopped != 1) std::printf ("  four tails and a fifth key: %d ring, %d stopped\n", ringing, stopped);
+    CHECK (ringing == 3 && stopped == 1);
+    CHECK (level (out.l, 48000.0, hz (71), 14400, 24000) > 0.02);
+}
+#endif
+
 void testMonoLegato()
 {
     using namespace ParamId;
@@ -852,8 +887,10 @@ void testEdges()
         CHECK_NEAR (semis (frequency (out.l, 48000.0, 4800, 24000)), 12.0, 0.02);
         CHECK (a.value (ParamId::frequency) == 12.0);
     }
-    // NOTES 2: a key played again while it rings counts as a note: the oldest held one lets go.
-    for (int u : { 1, 3 })
+    // NOTES 2: a key played again while it rings counts as a note: the oldest held one lets go. (Unison 3 needs six
+    // voices; the SP-16 edition's four take unison 2.)
+    constexpr int wideUnison = editionVoices >= 6 ? 3 : 2;
+    for (int u : { 1, wideUnison })
     {
         Instance a;
         const auto out = a.render (120000, sine ({ P (0, notes, 2), P (0, unison, u), P (0, detune, 0), P (0, env1Release, envKnob (150)),
@@ -945,10 +982,11 @@ void testReview()
         CHECK_NEAR (semis (frequency (out.l, 48000.0, 4800, 24000)), 0.0, 0.02);
         CHECK (a.value (ParamId::frequency) == 0.0);
     }
-    // NOTES 4, unison 2, five keys on one frame: only the first lets go.
+    // NOTES 4, unison 2, five keys on one frame: only the first lets go. (Unison 2 needs eight voices; the SP-16
+    // edition's four take unison 1.)
     {
         Instance a;
-        std::vector<Cue> c = sine ({ P (0, unison, 2), P (0, detune, 0), P (0, env1Release, 0) });
+        std::vector<Cue> c = sine ({ P (0, unison, editionVoices >= 8 ? 2 : 1), P (0, detune, 0), P (0, env1Release, 0) });
         const int keys[5] = { 57, 60, 64, 67, 71 };
         for (int k : keys) c.push_back (On (100, k, 1.0));
         const auto out = a.render (48000, c);
@@ -959,10 +997,10 @@ void testReview()
             CHECK (level (out.l, 48000.0, hz (keys[i]), 24000, 48000) > 0.02);
         }
     }
-    // NOTES 2, four keys on one frame (a chord as hdslaveOS sends it), unison 1 and 3: the two newest stay, as when the
-    // keys come apart. To 0.1.5 three stayed: the first key, let go for the third before it had played a block, still
-    // counted as held, and was chosen again for the fourth.
-    for (int u : { 1, 3 })
+    // NOTES 2, four keys on one frame (a chord as hdslaveOS sends it), unison 1 and 3 (2 in the SP-16 edition): the two
+    // newest stay, as when the keys come apart. To 0.1.5 three stayed: the first key, let go for the third before it had
+    // played a block, still counted as held, and was chosen again for the fourth.
+    for (int u : { 1, editionVoices >= 6 ? 3 : 2 })
         for (bool apart : { false, true })
         {
             Instance a;
@@ -1812,6 +1850,9 @@ int main (int argc, char** argv)
     run ("tuning", testTuning);
     run ("blocks", testBlocks);
     run ("voices", testVoices);
+#ifdef NEXUS_SP16
+    run ("fourvoices", testFourVoices);
+#endif
     run ("mono", testMonoLegato);
     run ("midi", testMidi);
     run ("modulation", testModulation);

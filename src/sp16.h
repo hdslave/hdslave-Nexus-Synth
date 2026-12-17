@@ -3,7 +3,7 @@
 // the parameter values and the engine's telemetry, and leaves editing to sp16_clap.h.
 //
 //   0..43    the wordmark, and the seven tabs (MODEL VOICE ENV LFO CYCLE MOD ASSIGN)
-//   44..81   the tab's banks (each one a remote-controls page: the six encoders), the model and the eight voices
+//   44..81   the tab's banks (each one a remote-controls page: the six encoders), the model and the four voices
 //   82..183  the tab's picture: the models, the output, voices and filter, envelopes, LFOs, cycle and random, a matrix
 //   184..284 six cards, one above each encoder: the bank's controls, each dragged or tapped
 //

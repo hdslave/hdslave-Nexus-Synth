@@ -19,6 +19,13 @@
 namespace nexus
 {
 constexpr int routeSources = 4, routeTargets = 4, assignSlots = 4;
+// Voices in all: the SP-16 edition has four (the unit's one audio core; eight of the heaviest models did not fit), so
+// NOTES and UNISON go up to four there and a saved 5 to 8 loads as 4. The MPC edition has eight.
+#ifdef NEXUS_SP16
+constexpr int editionVoices = 4;
+#else
+constexpr int editionVoices = 8;
+#endif
 
 namespace ParamId
 {
@@ -185,8 +192,8 @@ inline const Param* makeTable()
     b.add (lpgDecay, "LPG Decay", "DECAY", "Oscillator", 0, 1, 0.35f, K::continuous, U::unit);
     b.add (trigRate, "Trig Rate", "RETRIG", "Env", 0, 7, 0, K::choice, U::choice, trigRateChoices);
     b.add (voiceMode, "Voice Mode", "MODE", "Voice", 0, 2, 1, K::choice, U::choice, voiceModeChoices);
-    b.add (notes, "Notes", "NOTES", "Voice", 1, 8, 4, K::integer, U::count);
-    b.add (unison, "Unison", "UNISON", "Voice", 1, 8, 1, K::integer, U::count);
+    b.add (notes, "Notes", "NOTES", "Voice", 1, editionVoices, 4, K::integer, U::count);
+    b.add (unison, "Unison", "UNISON", "Voice", 1, editionVoices, 1, K::integer, U::count);
     b.add (detune, "Detune", "DETUNE", "Voice", 0, 1, 0.1f, K::continuous, U::unit);
     b.add (spread, "Spread", "SPREAD", "Voice", 0, 1, 0.25f, K::continuous, U::unit);
     b.add (glide, "Glide", "GLIDE", "Voice", 0, 1, 0, K::continuous, U::glideTime);
