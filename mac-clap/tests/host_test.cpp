@@ -221,6 +221,138 @@ std::string resolveBinaryPath (const std::string& clapPath, std::string& baseOut
 #endif
 }
 
+// Two notes of one key told apart by id (0.1.10, as in tests/host.cpp's testThird): the older note's off or choke
+// leaves the newer one playing, the newer one's ends the key, an off with id -1 ends the key. Each case is a fresh
+// instance driven through the desktop wrapper at 48 kHz in 256-frame blocks; the level is read over the last 4,800
+// frames of 24,000. Returns false, with the levels, when a case is wrong.
+struct NoteIdCue
+{
+    uint32_t at;
+    uint16_t type; // a CLAP event type
+    int16_t key;
+    int32_t id;
+    clap_id param;
+    double value;
+};
+
+struct CueList
+{
+    std::vector<const clap_event_header_t*> list;
+    static uint32_t CLAP_ABI size (const clap_input_events_t* l) { return uint32_t (static_cast<CueList*> (l->ctx)->list.size()); }
+    static const clap_event_header_t* CLAP_ABI get (const clap_input_events_t* l, uint32_t i)
+    {
+        return static_cast<CueList*> (l->ctx)->list[i];
+    }
+};
+
+double noteIdLevel (const clap_plugin_factory_t* factory, const clap_host_t* host, const char* id, const std::vector<NoteIdCue>& cues)
+{
+    const clap_plugin_t* plug = factory->create_plugin (factory, host, id);
+    if (!plug || !plug->init (plug)) return -1.0;
+    double level = -1.0;
+    if (plug->activate (plug, 48000.0, 1, 256) && plug->start_processing (plug))
+    {
+        std::vector<clap_event_note_t> notes (cues.size());
+        std::vector<clap_event_param_value_t> values (cues.size());
+        float outL[256] {}, outR[256] {};
+        float* outPtrs[2] = { outL, outR };
+        clap_audio_buffer_t outBuf { outPtrs, nullptr, 2, 0, 0 };
+        StrictHostCtx sink {};
+        clap_output_events_t outEv { &sink, strictOutPush };
+        double sum = 0.0;
+        for (uint32_t start = 0; start < 24000; start += 256)
+        {
+            CueList in;
+            for (size_t c = 0; c < cues.size(); ++c)
+            {
+                const NoteIdCue& q = cues[c];
+                if (q.at < start || q.at >= start + 256) continue;
+                const uint32_t t = q.at - start;
+                if (q.type == CLAP_EVENT_PARAM_VALUE)
+                {
+                    values[c] = {};
+                    values[c].header = { sizeof (clap_event_param_value_t), t, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0 };
+                    values[c].param_id = q.param;
+                    values[c].note_id = -1, values[c].port_index = -1, values[c].channel = -1, values[c].key = -1;
+                    values[c].value = q.value;
+                    in.list.push_back (&values[c].header);
+                }
+                else
+                {
+                    notes[c] = {};
+                    notes[c].header = { sizeof (clap_event_note_t), t, CLAP_CORE_EVENT_SPACE_ID, q.type, 0 };
+                    notes[c].note_id = q.id, notes[c].port_index = 0, notes[c].channel = 0, notes[c].key = q.key;
+                    notes[c].velocity = 1.0;
+                    in.list.push_back (&notes[c].header);
+                }
+            }
+            clap_input_events_t inEv { &in, CueList::size, CueList::get };
+            sink.lastOutTime = 0;
+            clap_process_t proc {};
+            proc.steady_time = int64_t (start);
+            proc.frames_count = 256;
+            proc.audio_outputs = &outBuf;
+            proc.audio_outputs_count = 1;
+            proc.in_events = &inEv;
+            proc.out_events = &outEv;
+            plug->process (plug, &proc);
+            if (start >= 19200)
+                for (int i = 0; i < 256 && start + uint32_t (i) < 24000; ++i)
+                    sum += double (outL[i]) * outL[i];
+        }
+        level = std::sqrt (sum / 4800.0);
+        plug->stop_processing (plug);
+        plug->deactivate (plug);
+    }
+    plug->destroy (plug);
+    return level;
+}
+
+bool testNoteIds (const clap_plugin_factory_t* factory, const clap_host_t* host, const char* id, const clap_plugin_t* probe)
+{
+    const auto* params = static_cast<const clap_plugin_params_t*> (probe->get_extension (probe, CLAP_EXT_PARAMS));
+    auto find = [&] (const char* name) -> clap_id {
+        for (uint32_t i = 0; params && i < params->count (probe); ++i)
+        {
+            clap_param_info_t info {};
+            if (params->get_info (probe, i, &info) && std::strcmp (info.name, name) == 0) return info.id;
+        }
+        return CLAP_INVALID_ID;
+    };
+    // The MPC test's plain sine: FM 2-Op (model 10), no timbre, drone, Env 1 with no attack, full sustain, no release.
+    const std::vector<std::pair<const char*, double>> patch = { { "Model", 10 }, { "Timbre", 0 }, { "Morph", 0.5 }, { "Amp", 3 },
+                                                                { "Env1 Sustain", 1 }, { "Env1 Attack", 0 }, { "Env1 Release", 0 } };
+    std::vector<NoteIdCue> base;
+    for (const auto& [name, value] : patch)
+    {
+        const clap_id pid = find (name);
+        if (pid == CLAP_INVALID_ID)
+        {
+            std::fprintf (stderr, "FAIL: note-id test: no parameter named %s\n", name);
+            return false;
+        }
+        base.push_back ({ 0, CLAP_EVENT_PARAM_VALUE, -1, -1, pid, value });
+    }
+    base.push_back ({ 0, CLAP_EVENT_NOTE_ON, 60, 10, CLAP_INVALID_ID, 0 });
+    base.push_back ({ 480, CLAP_EVENT_NOTE_ON, 60, 11, CLAP_INVALID_ID, 0 });
+    auto level = [&] (std::vector<NoteIdCue> ends) {
+        std::vector<NoteIdCue> c = base;
+        c.insert (c.end(), ends.begin(), ends.end());
+        return noteIdLevel (factory, host, id, c);
+    };
+    const double older = level ({ { 960, CLAP_EVENT_NOTE_OFF, 60, 10, CLAP_INVALID_ID, 0 } });
+    const double both = level ({ { 960, CLAP_EVENT_NOTE_OFF, 60, 10, CLAP_INVALID_ID, 0 }, { 1440, CLAP_EVENT_NOTE_OFF, 60, 11, CLAP_INVALID_ID, 0 } });
+    const double plain = level ({ { 960, CLAP_EVENT_NOTE_OFF, 60, -1, CLAP_INVALID_ID, 0 } });
+    const double olderChoke = level ({ { 960, CLAP_EVENT_NOTE_CHOKE, 60, 10, CLAP_INVALID_ID, 0 } });
+    const double newerChoke = level ({ { 960, CLAP_EVENT_NOTE_CHOKE, 60, 11, CLAP_INVALID_ID, 0 } });
+    if (older > 0.01 && both >= 0.0 && both < 1e-4 && plain >= 0.0 && plain < 1e-4 && olderChoke > 0.01 && newerChoke >= 0.0
+        && newerChoke < 1e-4)
+        return true;
+    std::fprintf (stderr, "FAIL: note ids: older off %.6f, both offs %.6f, off id -1 %.6f, older choke %.6f, newer choke %.6f\n",
+                  older, both, plain, olderChoke, newerChoke);
+    return false;
+}
+
 bool testOnePlugin (const std::string& clapPath, const std::string& snapDir)
 {
     std::string baseName;
@@ -323,7 +455,9 @@ bool testOnePlugin (const std::string& clapPath, const std::string& snapDir)
         return false;
     }
 
-    // 4. Audio processing
+    // 4. Notes of one key kept apart by id, then audio processing
+    if (!testNoteIds (factory, &host, desc->id, plug))
+        return false;
     if (!plug->activate (plug, 48000.0, 32, 512) || !plug->start_processing (plug))
         return false;
 

@@ -194,6 +194,10 @@ int keyOf (Plugin& p, const clap_event_note& n, bool forget)
 {
     if (n.key >= 0 && n.key < 128)
     {
+        // An id the key's note no longer has names an older note of the key, which a newer one (another id) took over:
+        // its off, choke or expression leaves the newer note alone (0.1.10, as in the MPC and SP-16 editions; MIDI
+        // and hosts that send id -1 never take this path).
+        if (n.note_id >= 0 && p.noteIds.of[n.key] >= 0 && p.noteIds.of[n.key] != n.note_id) return -2;
         if (forget) p.noteIds.of[n.key] = -1;
         return n.key;
     }
