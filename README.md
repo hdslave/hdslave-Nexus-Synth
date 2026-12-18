@@ -37,7 +37,7 @@ Built for the Akai MPC Sample running [Melodee](https://github.com/keremimo/melo
 The synthesis is Plaits' own open-source code (Émilie Gillet, MIT licence): all 24 engines, the internal decay envelope, the low-pass gate, and the output stage run natively at 48 kHz (as on the hardware module) and resample cleanly to the host rate so sound and tuning stay identical at 44.1, 48, or 96 kHz. A transparent soft limiter keeps eight resonant voices cleanly bounded.
 
 Hosts list it as **hdslave Nexus** (id `com.hdslave.nexus`, version 0.1.10). Not yet run on the MPC itself. An SP-16
-edition for DriftOS, version 0.1.10-sp16.2, is built from the same sources: see [Build for SP-16](#build-for-sp-16).
+edition for DriftOS, version 0.1.10-sp16.3, is built from the same sources: see [Build for SP-16](#build-for-sp-16).
 Version 0.1.10 keeps two notes of one key apart by their CLAP note ids: an older note's off, choke or expression
 leaves a newer note of the same key alone (the SP-16 edition did this first). hdslaveOS and MIDI send id -1, which
 never takes this path, so on the MPC nothing changes; no fingerprint moved.
@@ -274,7 +274,7 @@ measured against rendered onsets). The reported tail is unbounded: at their long
 
 ## Build for SP-16
 
-The SP-16 edition, **0.1.10-sp16.2**, is the same engine, parameters, ids, presets and state as the MPC edition (one
+The SP-16 edition, **0.1.10-sp16.3**, is the same engine, parameters, ids, presets and state as the MPC edition (one
 CLAP id, `com.hdslave.nexus`), compiled with `NEXUS_SP16` for DriftOS on the SP-16: ARMv7-A, Cortex-A9, NEON, softfp,
 glibc 2.13, with libstdc++ and libgcc linked in. In place of the MPC page it has an SP-16 page (`org.sixteen.screen/2`,
 and `/1` for older hosts): a 780 × 285 panel in the MPC page's colours, with the same seven tabs, the six encoder
@@ -285,7 +285,7 @@ differ from the MPC edition (all keeping the same sound to the bit against the f
   (from the MPC, or String Ensemble's NOTES 6) loads as 4, and once all four are busy a new note takes a voice still
   ringing out. Eight voices of the heaviest models cost too much for the unit's one audio core (see the cost below).
   23 of the 67 SP-16 fingerprints changed with it, exactly the scenarios that sounded more than four voices.
-- **NEON resampler, 44.1 kHz table, and modal resonator** (since 0.1.10-sp16.1 / 0.1.10-sp16.2), where the FPSCR rounds
+- **NEON resampler, 44.1 kHz table, and modal resonator** (since 0.1.10-sp16.1 / 0.1.10-sp16.3), where the FPSCR rounds
   as NEON does (to nearest, flushing subnormals, as each block sets it): at 44.1 kHz a pre-interpolated 147-phase
   resampler table avoids per-sample phase interpolation, and `ResonatorSvf<4>::Process` runs its four modal filter
   lanes in NEON preserving the exact scalar reduction order (`third_party/eurorack/NOTES.md`). Plaits' random state is
@@ -297,7 +297,7 @@ Not yet run on an SP-16.
 Built in the SP-16 toolchain image (`sp16-toolchain:gcc11-egl`) in the Colima `default` profile (`colima`):
 
     NEXUS_IMAGE=sp16-toolchain:gcc11-egl ./build.sh -j2 sp16-test sp16-preview
-    tools/package-sp16.sh ~/src/sp16plugins build/Nexus-sp16.clap build/Nexus-0.1.10-sp16.2.zip
+    tools/package-sp16.sh ~/src/sp16plugins build/Nexus-sp16.clap build/Nexus-0.1.10-sp16.3.zip
 
 - `make sp16` builds `build/Nexus-sp16.clap` for the unit; `make sp16-preview` an arm64 Linux copy for DriftOS's desktop
   preview, `build/preview/data/driftos/Plugins/Nexus.clap`.
@@ -323,7 +323,7 @@ Built in the SP-16 toolchain image (`sp16-toolchain:gcc11-egl`) in the Colima `d
 - `make sp16-sanitize` runs `tests/sp16.cpp` and `tests/host.cpp` built with `-DNEXUS_SP16` under AddressSanitizer and UBSan.
 - Each test in `tests/sp16.cpp` was seen to fail on at least one build broken on purpose (among them a gesture that
   never ends, a page with a parameter twice, a frame that reports only its first dirty rectangle, a region drawn past
-  the canvas, touches not scaled to a smaller canvas, and each of the 0.1.10-sp16.2 bug-fix regressions); the fingerprint fails on a build whose volume is 0.02 % louder.
+  the canvas, touches not scaled to a smaller canvas, and each of the 0.1.10-sp16.3 bug-fix regressions); the fingerprint fails on a build whose volume is 0.02 % louder.
 - The sp16plugins checker (`sp16plugins-check --unit` and `--zip`) passes (43 passed, 0 failed on `--unit`; 1 passed, 0 failed on `--zip`), with one warning SPEC 11.6 allows: after
   the plug-in sleeps and wakes, a free-running modulation's phase differs from processing every block.
 
@@ -331,7 +331,7 @@ Built in the SP-16 toolchain image (`sp16-toolchain:gcc11-egl`) in the Colima `d
 (Cortex-A9) around each process call of the unit binary (`tools/bench-sp16.sh`: `tests/sp16-bench.cpp` and the QEMU
 plug-in `tools/qemu-callback-count.c`; QEMU's `qemu-plugin.h` is not part of this repository). The average and the
 largest of 344 callbacks, after 48 to settle; a callback has 1,451 µs, about 1.45 million cycles at 996 MHz.
-0.1.10-sp16.2 (vs 0.1.10-sp16.1):
+0.1.10-sp16.3 (vs 0.1.10-sp16.1):
 
 | Scene | Average | Largest |
 | --- | ---: | ---: |
@@ -347,7 +347,7 @@ largest of 344 callbacks, after 48 to settle; a callback has 1,451 µs, about 1.
 | Eight keys struck in one callback: Particle | 206,714 | 228,104 |
 | 6-op FM, unison 8 asked (4 here) on one key, every route and assign at 0.2, resonant filter (`worst`) | 242,353 | 253,643 |
 
-In 0.1.10-sp16.1 (four voices, before the 0.1.10-sp16.2 optimizations), `worst` averaged 397,175 (max 423,931),
+In 0.1.10-sp16.1 (four voices, before the 0.1.10-sp16.3 optimizations), `worst` averaged 397,175 (max 423,931),
 `model:20:4` (Modal Reso) 241,022 (max 249,072), `pad` 169,875 (max 175,241), `typical` 103,911 (max 108,762), and
 `silent` 11,532 (max 12,216). 0.1.9-sp16.1, with eight voices and before the speed-ups, peaked at 167,831 on the line,
 234,794 on the pad, 640,381 with eight Particle voices, 643,750 striking them, and 867,480 in the worst case; the

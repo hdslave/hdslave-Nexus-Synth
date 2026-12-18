@@ -762,6 +762,61 @@ void testRetrigger()
     CHECK (strikes == 6);
 }
 
+// Two hits of one key in one frame play the louder one once; on a tie the later wins (host-facts). hdslaveOS stamps
+// a whole block's MIDI at frame 0, so a pad over the sequence lands both hits in one tick batch. Poly and Mono.
+void testSameFrameDoubleHit()
+{
+    using namespace ParamId;
+    const std::vector<Cue> base { P (0, model, 10), P (0, ampMode, Amp::gate), P (0, cutoff, 1.0), P (0, env1Attack, 0), P (0, env1Decay, 0),
+                                  P (0, env1Sustain, 1), P (0, env1Release, envKnob (100)) };
+    auto withHits = [&] (const std::vector<Cue>& hits) {
+        Instance a;
+        std::vector<Cue> cues = base;
+        cues.insert (cues.end (), hits.begin (), hits.end ());
+        return a.render (4800, cues, 128, false, 120.0);
+    };
+    auto sameAs = [] (const Stereo& a, const Stereo& b) {
+        if (a.l.size () != b.l.size () || a.r.size () != b.r.size ()) return false;
+        for (size_t i = 0; i < a.l.size (); ++i)
+            if (a.l[i] != b.l[i] || a.r[i] != b.r[i]) return false;
+        return true;
+    };
+    for (int mode : { (int) VoiceMode::poly, (int) VoiceMode::mono, (int) VoiceMode::legato })
+    {
+        Instance probe;
+        CHECK (probe.value (ParamId::voiceMode) >= 0.0);
+        auto modeCue = [&] { return std::vector<Cue> { P (0, ParamId::voiceMode, mode) }; };
+        auto renderMode = [&] (const std::vector<Cue>& hits) {
+            Instance a;
+            std::vector<Cue> cues = base;
+            cues.push_back (P (0, ParamId::voiceMode, mode));
+            cues.insert (cues.end (), hits.begin (), hits.end ());
+            return a.render (4800, cues, 128, false, 120.0);
+        };
+        const auto loud = renderMode ({ On (0, 69, 1.0), Off (2400, 69) });
+        const auto loudFirst = renderMode ({ On (0, 69, 1.0), On (0, 69, 0.2), Off (2400, 69) });
+        const auto loudSecond = renderMode ({ On (0, 69, 0.2), On (0, 69, 1.0), Off (2400, 69) });
+        CHECK (sameAs (loudFirst, loud)); // the quieter second hit must not win
+        CHECK (sameAs (loudSecond, loud)); // the louder second hit plays, once
+        const auto quiet = renderMode ({ On (0, 69, 0.2), Off (2400, 69) });
+        CHECK (rms (loud.l, 480, 2400) > 2.0 * rms (quiet.l, 480, 2400)); // the hits really differ
+        (void) withHits, (void) modeCue;
+    }
+    // A later same-key hit (next block, voices already rendered) retriggers normally, it is not coalesced:
+    // two equal hits 2400 frames apart sound as two attacks (second window comparable to the first),
+    // where a swallowed second hit would leave only the first hit's sustain/decay there.
+    {
+        Instance a;
+        std::vector<Cue> cues = base;
+        cues.push_back (P (0, ParamId::voiceMode, (int) VoiceMode::poly));
+        cues.push_back (On (0, 69, 1.0));
+        cues.push_back (On (2400, 69, 1.0));
+        cues.push_back (Off (4800, 69));
+        const auto out = a.render (7200, cues, 128, false, 120.0);
+        CHECK (rms (out.l, 2880, 4800) > 0.7 * rms (out.l, 480, 2400)); // second attack present
+    }
+}
+
 // Chiptune played with a trigger (every AMP mode but Drone) makes its own envelope and bypasses the gate, as on the
 // module, and with T ATT at 0 that envelope never falls: nothing ended the note. A key let go must go quiet and free
 // its voice in Gate, Ping and Env, with TRIG and without, the Chip Arp preset too, under the pedal and in Mono. Ping
@@ -1875,6 +1930,7 @@ int main (int argc, char** argv)
     run ("modulation", testModulation);
     run ("amp", testAmp);
     run ("retrigger", testRetrigger);
+    run ("sameframedoublehit", testSameFrameDoubleHit);
     run ("chiptune", testChiptune);
     run ("edges", testEdges);
     run ("review", testReview);

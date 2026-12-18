@@ -460,6 +460,8 @@ public:
         for (int i = 0; i < maxVoices; ++i)
             tel->keys[i].store (-1, std::memory_order_relaxed), tel->levels[i].store (0.0f, std::memory_order_relaxed);
         tel->env1.store (0.0f, std::memory_order_relaxed), tel->env2.store (0.0f, std::memory_order_relaxed);
+        tel->lfo[0].store (0.0f, std::memory_order_relaxed), tel->lfo[1].store (0.0f, std::memory_order_relaxed);
+        tel->cycle.store (0.0f, std::memory_order_relaxed), tel->random.store (0.0f, std::memory_order_relaxed);
         tel->wheel.store (0.0f, std::memory_order_relaxed), tel->pressure.store (0.0f, std::memory_order_relaxed);
         tel->cutoff.store (v (ParamId::cutoff), std::memory_order_relaxed);
         for (auto& s : tel->scope) s.store (0.0f, std::memory_order_relaxed);
@@ -881,6 +883,20 @@ private:
         const int u = unisonNow();
         if (mode() == VoiceMode::poly)
         {
+            // Same-batch double hit (host-facts): a louder same-key hit that lands before the voices started by
+            // the hit just before it have rendered only retunes their velocity; the strike, its envelope draws
+            // and its glide all stay the first hit's. Guarded by !rendered (a hit after a rendered block is a
+            // fresh retrigger) and voices' note == noteCounter (this batch's strike).
+            const float curved = curvedVelocity (velocity);
+            for (const auto& vc : voices)
+                if (vc.active && vc.gate && vc.key == key && vc.note == noteCounter && ! vc.rendered)
+                {
+                    if (curved <= vc.velocityAmount) return; // the first (louder or equal) hit plays whole; tie keeps it
+                    for (auto& w : voices)
+                        if (w.active && w.gate && w.key == key && w.note == noteCounter && ! w.rendered)
+                            w.velocity = velocity, w.velocityAmount = curved;
+                    return;
+                }
             // The same key again: the voices on it start over (held or still ringing), so two voices never play one
             // pitch against each other. Past NOTES (other keys held), the oldest note lets go.
             const int maxNotes = std::max (1, std::min (iv (ParamId::notes), maxVoices / u));
@@ -924,6 +940,23 @@ private:
             return;
         }
         // Mono and Legato: one note, `u` voices (the first ones).
+        // Mono/Legato same-batch double hit: same rule as Poly (louder wins, once) for the striking voices
+        // that have not rendered yet. Legato's retrigger is already false for a same-key repeat, so without
+        // this the louder second hit's velocity never reaches the sounding voices.
+        if (mode() != VoiceMode::poly)
+        {
+            const float curved = curvedVelocity (velocity);
+            for (const auto& vc : voices)
+                if (vc.active && vc.gate && vc.key == key && vc.note == noteCounter && ! vc.rendered)
+                {
+                    if (curved <= vc.velocityAmount) { keyVelocity[key] = velocity; return; }
+                    for (auto& w : voices)
+                        if (w.active && w.gate && w.key == key && w.note == noteCounter && ! w.rendered)
+                            w.velocity = velocity, w.velocityAmount = curved;
+                    keyVelocity[key] = velocity;
+                    return;
+                }
+        }
         keyVelocity[key] = velocity;
         const bool overlap = stackSize > 0;
         pushKey (key);
