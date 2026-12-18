@@ -68,6 +68,9 @@ struct Telemetry
     std::atomic<uint32_t> notes { 0 };
     std::atomic<float> scope[scopeSize];
     std::atomic<uint32_t> scopeAt { 0 };
+#ifdef NEXUS_SP16
+    std::atomic<bool> visible { false };
+#endif
     Telemetry()
     {
         for (int i = 0; i < maxVoices; ++i) keys[i].store (-1, std::memory_order_relaxed), levels[i].store (0, std::memory_order_relaxed);
@@ -144,7 +147,12 @@ struct LfoState
     float value (int shape, float offset) const
     {
         float p = phase + offset;
+#if defined(__arm__) && defined(NEXUS_SP16)
+        if (p >= 1.0f) p = p < 2.0f ? p - 1.0f : p - std::floor (p);
+        else if (p < 0.0f) p -= std::floor (p);
+#else
         p -= std::floor (p);
+#endif
         switch (shape)
         {
             case LfoShape::sine: return std::sin (6.28318531f * p);
@@ -155,6 +163,26 @@ struct LfoState
             default: return from + (to - from) * phase;
         }
     }
+#if defined(__arm__) && defined(NEXUS_SP16)
+    float valueCached (int shape, float offset, float& sinP, float& sinV) const
+    {
+        float p = phase + offset;
+        if (p >= 1.0f) p = p < 2.0f ? p - 1.0f : p - std::floor (p);
+        else if (p < 0.0f) p -= std::floor (p);
+        switch (shape)
+        {
+            case LfoShape::sine:
+                if (p == sinP) return sinV;
+                sinP = p;
+                return sinV = std::sin (6.28318531f * p);
+            case LfoShape::triangle: return p < 0.5f ? -1.0f + 4.0f * p : 3.0f - 4.0f * p;
+            case LfoShape::saw: return -1.0f + 2.0f * p;
+            case LfoShape::square: return p < 0.5f ? 1.0f : -1.0f;
+            case LfoShape::random: return held;
+            default: return from + (to - from) * phase;
+        }
+    }
+#endif
 };
 
 // The plug-in's TPT state-variable filter (Zavalishin), a voice each.
@@ -204,7 +232,7 @@ class Resampler
 public:
 #ifdef NEXUS_NEON
     // Taken once a block, before its first output (the FPSCR does not change inside the block).
-    void useNeon (bool on) { neon = on; }
+    void useNeon (bool on) { neon = on; neon44 = on && ! table44.empty(); }
 #endif
     typedef float Four __attribute__ ((vector_size (16)));
 
@@ -218,6 +246,10 @@ public:
         {
             half = taps = 0;
             table.clear();
+#ifdef NEXUS_NEON
+            table44.clear();
+            neon44 = false;
+#endif
             return;
         }
         const double ratio = std::min (1.0, (double) rate / (double) internalRate); // < 1 when going down
@@ -242,6 +274,30 @@ public:
             for (int j = 0; j < 2 * half; ++j)
                 row[j] = (float) (row[j] / sum);
         }
+#ifdef NEXUS_NEON
+        if (rate == 44100)
+        {
+            table44.assign ((size_t) 147 * (size_t) taps, 0.0f);
+            for (int k = 0; k < 147; ++k)
+            {
+                const uint32_t n44 = (uint32_t) k * 300u;
+                const float pos = (float) n44 / (float) rate * (float) phases;
+                const int p = std::min ((int) pos, phases - 1);
+                const float t = pos - (float) p;
+                const float32x4_t tt = vdupq_n_f32 (t);
+                const float* a = &table[(size_t) p * (size_t) taps];
+                const float* b = a + taps;
+                float* dst = &table44[(size_t) k * (size_t) taps];
+                for (int j = 0; j < taps; j += 4)
+                {
+                    const float32x4_t va = vld1q_f32 (a + j), vb = vld1q_f32 (b + j);
+                    vst1q_f32 (dst + j, vmlaq_f32 (va, vsubq_f32 (vb, va), tt));
+                }
+            }
+        }
+        else
+            table44.clear();
+#endif
     }
     bool isIdentity() const { return identity; }
     // How far right of the output's place the window reads, and its whole width.
@@ -273,6 +329,24 @@ public:
             const float* xl = &ringL[first & mask];
             const float* xr = &ringR[first & mask];
 #ifdef NEXUS_NEON
+            if (neon44)
+            {
+                const float* w = &table44[(size_t) (num / 300u) * (size_t) taps];
+                float32x4_t nl = vdupq_n_f32 (0.0f), nr = vdupq_n_f32 (0.0f);
+                for (int j = 0; j < taps; j += 4)
+                {
+                    const float32x4_t vw = vld1q_f32 (w + j);
+                    nl = vmlaq_f32 (nl, vw, vld1q_f32 (xl + j));
+                    nr = vmlaq_f32 (nr, vw, vld1q_f32 (xr + j));
+                }
+                const float32x2_t pl = vpadd_f32 (vget_low_f32 (nl), vget_high_f32 (nl));
+                const float32x2_t pr = vpadd_f32 (vget_low_f32 (nr), vget_high_f32 (nr));
+                const float32x2_t lr = vpadd_f32 (pl, pr);
+                l = vget_lane_f32 (lr, 0), r = vget_lane_f32 (lr, 1);
+                num += internalRate;
+                while (num >= rate) num -= rate, ++index;
+                return;
+            }
             if (neon)
             {
                 // The loop below, lane for lane: each tap's weight va + (vb - va) * t, then acc += w * x, each product
@@ -288,8 +362,8 @@ public:
                 }
                 const float32x2_t pl = vpadd_f32 (vget_low_f32 (nl), vget_high_f32 (nl));
                 const float32x2_t pr = vpadd_f32 (vget_low_f32 (nr), vget_high_f32 (nr));
-                l = vget_lane_f32 (pl, 0) + vget_lane_f32 (pl, 1);
-                r = vget_lane_f32 (pr, 0) + vget_lane_f32 (pr, 1);
+                const float32x2_t lr = vpadd_f32 (pl, pr);
+                l = vget_lane_f32 (lr, 0), r = vget_lane_f32 (lr, 1);
                 num += internalRate;
                 while (num >= rate) num -= rate, ++index;
                 return;
@@ -327,10 +401,16 @@ private:
     uint32_t rate = internalRate;
     bool identity = true;
 #ifdef NEXUS_NEON
-    bool neon = false;
+    bool neon = false, neon44 = false;
+    std::vector<float> table44;
 #endif
     int half = 0, taps = 0;
+#if defined(__arm__) && defined(NEXUS_SP16)
+    uint32_t num = 0;
+    uint64_t index = 0;
+#else
     uint64_t num = 0, index = 0;
+#endif
     std::vector<float> table;
 };
 
@@ -366,7 +446,25 @@ public:
         prepared = false;
         head = tail = 0;
         lastStamp = 0;
+#ifdef NEXUS_SP16
+        clearTelemetry();
+#endif
     }
+
+#ifdef NEXUS_SP16
+    void clearTelemetry()
+    {
+        telSounding = 0, telGated = 0, telNewest = -1, ticked = false;
+        tel->sounding.store (0, std::memory_order_relaxed);
+        tel->gated.store (0, std::memory_order_relaxed);
+        for (int i = 0; i < maxVoices; ++i)
+            tel->keys[i].store (-1, std::memory_order_relaxed), tel->levels[i].store (0.0f, std::memory_order_relaxed);
+        tel->env1.store (0.0f, std::memory_order_relaxed), tel->env2.store (0.0f, std::memory_order_relaxed);
+        tel->wheel.store (0.0f, std::memory_order_relaxed), tel->pressure.store (0.0f, std::memory_order_relaxed);
+        tel->cutoff.store (v (ParamId::cutoff), std::memory_order_relaxed);
+        for (auto& s : tel->scope) s.store (0.0f, std::memory_order_relaxed);
+    }
+#endif
 
     void reset()
     {
@@ -404,6 +502,9 @@ public:
         lastKey = -1;
         noteCounter = 0;
         std::fill (keyVelocity, keyVelocity + 128, 1.0f);
+#ifdef NEXUS_SP16
+        clearTelemetry();
+#endif
     }
 
     // --- Events: stamped at `frame` of the block being processed ------------------------------------------------------
@@ -421,9 +522,27 @@ public:
     void noteOff (int key) { push (Ev { 0, Ev::noteOff, (uint8_t) (key < 0 || key > 127 ? 255 : key), 0, 0.0f, 0.0 }); }
     void choke (int key) { push (Ev { 0, Ev::choke, (uint8_t) (key < 0 || key > 127 ? 255 : key), 0, 0.0f, 0.0 }); }
     void controller (int number, int amount) { push (Ev { 0, Ev::cc, (uint8_t) (number & 127), (uint16_t) (amount & 127), 0.0f, 0.0 }); }
-    void pitchBend (float amount) { push (Ev { 0, Ev::bend, 0, 0, std::clamp (amount, -1.0f, 1.0f), 0.0 }); }
-    void polyPressure (int key, float amount) { push (Ev { 0, Ev::polyAt, (uint8_t) (key & 127), 0, std::clamp (amount, 0.0f, 1.0f), 0.0 }); }
-    void pressure (float amount) { push (Ev { 0, Ev::chanAt, 0, 0, std::clamp (amount, 0.0f, 1.0f), 0.0 }); }
+    void pitchBend (float amount)
+    {
+#ifdef NEXUS_SP16
+        if (! std::isfinite (amount)) return;
+#endif
+        push (Ev { 0, Ev::bend, 0, 0, std::clamp (amount, -1.0f, 1.0f), 0.0 });
+    }
+    void polyPressure (int key, float amount)
+    {
+#ifdef NEXUS_SP16
+        if (! std::isfinite (amount)) return;
+#endif
+        push (Ev { 0, Ev::polyAt, (uint8_t) (key & 127), 0, std::clamp (amount, 0.0f, 1.0f), 0.0 });
+    }
+    void pressure (float amount)
+    {
+#ifdef NEXUS_SP16
+        if (! std::isfinite (amount)) return;
+#endif
+        push (Ev { 0, Ev::chanAt, 0, 0, std::clamp (amount, 0.0f, 1.0f), 0.0 });
+    }
     // The host's transport at the block's start (beats from the song's top).
     void transport (bool isPlaying, double beats, double bpm)
     {
@@ -584,7 +703,16 @@ private:
     // --- Notes ------------------------------------------------------------------------------------------------------
     int unisonNow() const { return std::clamp (iv (ParamId::unison), 1, maxVoices); }
     int mode() const { return iv (ParamId::voiceMode); }
-    float curvedVelocity (float velocity) const { return std::pow (std::clamp (velocity, 0.0f, 1.0f), v (ParamId::velCurve)); }
+    float curvedVelocity (float velocity) const
+    {
+        const float x = std::clamp (velocity, 0.0f, 1.0f);
+#if defined(__arm__) && defined(NEXUS_SP16)
+        const float c = v (ParamId::velCurve);
+        return c == 1.0f ? x : std::pow (x, c);
+#else
+        return std::pow (x, v (ParamId::velCurve));
+#endif
+    }
     float curvedPressure (float x) const
     {
         const float c = v (ParamId::atCurve), e = 1.0f + 3.0f * std::fabs (c);
@@ -992,7 +1120,11 @@ private:
         s.phase += hz / controlRate;
         if (s.phase >= 1.0f)
         {
+#if defined(__arm__) && defined(NEXUS_SP16)
+            s.phase = s.phase < 2.0f ? s.phase - 1.0f : s.phase - std::floor (s.phase);
+#else
             s.phase -= std::floor (s.phase);
+#endif
             s.wrap (rng);
         }
     }
@@ -1017,9 +1149,15 @@ private:
             // As with a voice's own LFOs: the phase (and its random draws on a wrap) always advances; only the
             // value is skipped when no route takes this LFO. value() is pure, and the page's view is valued in
             // publishTelemetry().
+#if defined(__arm__) && defined(NEXUS_SP16)
+            lfoNow[l] = (sourceUsed[l == 0 ? Source::lfo1 : Source::lfo2] && v (ParamId::lfo1PerVoice + o) < 0.5f)
+                            ? lfoGlobal[l].valueCached (iv (ParamId::lfo1Shape + o), v (ParamId::lfo1Phase + o), lastSinP[l], lastSinV[l])
+                            : 0.0f;
+#else
             lfoNow[l] = sourceUsed[l == 0 ? Source::lfo1 : Source::lfo2]
                             ? lfoGlobal[l].value (iv (ParamId::lfo1Shape + o), v (ParamId::lfo1Phase + o))
                             : 0.0f;
+#endif
         }
         // Cycle: rise then fall, again and again.
         {
@@ -1049,7 +1187,11 @@ private:
             const int m = iv (ParamId::rndMode);
             if (rndPhase >= 1.0f)
             {
+#if defined(__arm__) && defined(NEXUS_SP16)
+                rndPhase = rndPhase < 2.0f ? rndPhase - 1.0f : rndPhase - std::floor (rndPhase);
+#else
                 rndPhase -= std::floor (rndPhase);
+#endif
                 rndPrev = rndValue;
                 rndHeld = rng.bipolar();
                 rndDriftTarget = std::clamp (rndDriftTarget + 0.5f * rng.bipolar(), -1.0f, 1.0f);
@@ -1066,7 +1208,20 @@ private:
             else
             {
                 // Drift: a wandering walk, as slow as the rate.
+#if defined(__arm__) && defined(NEXUS_SP16)
+                float coef;
+                if (hz <= 0.0f)
+                    coef = 0.0f;
+                else if (hz == lastDriftHz)
+                    coef = lastDriftCoef;
+                else
+                {
+                    lastDriftHz = hz;
+                    coef = lastDriftCoef = 1.0f - std::exp (-hz / controlRate * 2.0f);
+                }
+#else
                 const float coef = hz <= 0.0f ? 0.0f : 1.0f - std::exp (-hz / controlRate * 2.0f);
+#endif
                 rndDrift += (rndDriftTarget - rndDrift) * coef;
                 rndValue = rndDrift;
             }
@@ -1086,12 +1241,27 @@ private:
         }
         // The shared LFOs as the page shows them, valued here when no route took them (tickModulators skipped
         // the value; the state it reads is the last tick's, so this is the same float).
+#if defined(__arm__) && defined(NEXUS_SP16)
+        const bool showLfo = telSounding != 0 && tel->visible.load (std::memory_order_relaxed);
+        for (int l = 0; l < 2; ++l)
+        {
+            const uint32_t o = 7u * (uint32_t) l;
+            const bool perVoice = v (ParamId::lfo1PerVoice + o) >= 0.5f;
+            if (newest >= 0 && perVoice) continue;
+            if (! showLfo && (perVoice || ! sourceUsed[l == 0 ? Source::lfo1 : Source::lfo2])) continue;
+            tel->lfo[l].store ((! perVoice && sourceUsed[l == 0 ? Source::lfo1 : Source::lfo2])
+                                   ? lfoNow[l]
+                                   : lfoGlobal[l].valueCached (iv (ParamId::lfo1Shape + o), v (ParamId::lfo1Phase + o), lastSinP[l], lastSinV[l]),
+                               std::memory_order_relaxed);
+        }
+#else
         for (int l = 0; l < 2; ++l)
             tel->lfo[l].store (sourceUsed[l == 0 ? Source::lfo1 : Source::lfo2]
                                    ? lfoNow[l]
                                    : lfoGlobal[l].value (iv (ParamId::lfo1Shape + 7u * (uint32_t) l),
                                                          v (ParamId::lfo1Phase + 7u * (uint32_t) l)),
                                std::memory_order_relaxed);
+#endif
         tel->cycle.store (cycleNow, std::memory_order_relaxed), tel->random.store (rndValue, std::memory_order_relaxed);
         tel->wheel.store (wheel, std::memory_order_relaxed), tel->pressure.store (channelPressure, std::memory_order_relaxed);
         if (newest >= 0)
@@ -1101,11 +1271,21 @@ private:
             // The shown voice's own LFOs, valued here when no route took them (renderVoice skipped the value).
             for (int l = 0; l < 2; ++l)
                 if (v (ParamId::lfo1PerVoice + 7u * (uint32_t) l) >= 0.5f)
+                {
+#if defined(__arm__) && defined(NEXUS_SP16)
+                    if (! showLfo && ! sourceUsed[l == 0 ? Source::lfo1 : Source::lfo2]) continue;
+#endif
                     tel->lfo[l].store (sourceUsed[l == 0 ? Source::lfo1 : Source::lfo2]
                                            ? voiceLfo[newest][l]
+#if defined(__arm__) && defined(NEXUS_SP16)
+                                           : voices[newest].lfo[l].valueCached (iv (ParamId::lfo1Shape + 7u * (uint32_t) l),
+                                                                                v (ParamId::lfo1Phase + 7u * (uint32_t) l), lastSinP[l], lastSinV[l]),
+#else
                                            : voices[newest].lfo[l].value (iv (ParamId::lfo1Shape + 7u * (uint32_t) l),
                                                                           v (ParamId::lfo1Phase + 7u * (uint32_t) l)),
+#endif
                                        std::memory_order_relaxed);
+                }
             tel->cutoff.store (voiceCutoff[newest], std::memory_order_relaxed);
         }
         else
@@ -1178,7 +1358,11 @@ private:
                 // route takes this LFO. value() is pure, and the page's one shown voice is valued in tick().
                 advanceLfo (vc.lfo[l], l, lfoHz (l), false, 1.0);
                 lfo[l] = sourceUsed[l == 0 ? Source::lfo1 : Source::lfo2]
+#if defined(__arm__) && defined(NEXUS_SP16)
+                             ? vc.lfo[l].valueCached (iv (ParamId::lfo1Shape + o), v (ParamId::lfo1Phase + o), lastSinP[l], lastSinV[l])
+#else
                              ? vc.lfo[l].value (iv (ParamId::lfo1Shape + o), v (ParamId::lfo1Phase + o))
+#endif
                              : 0.0f;
             }
             else
@@ -1267,7 +1451,15 @@ private:
         if (vc.plaits.struck())
             vc.closing = 1.0f;
         else if (! vc.gate || (selfEnveloped && amp == Amp::ping))
+        {
+#if defined(__arm__) && defined(NEXUS_SP16)
+            const float target = amp == Amp::env ? m.level : 0.0f;
+            if (vc.closing != 0.0f || target != 0.0f)
+                vc.closing = plaits::NexusVoice::GateFall (vc.closing, target, patch.decay, patch.lpg_colour);
+#else
             vc.closing = plaits::NexusVoice::GateFall (vc.closing, amp == Amp::env ? m.level : 0.0f, patch.decay, patch.lpg_colour);
+#endif
+        }
         if (selfEnveloped) vca *= vc.closing;
 
         // Out / aux, the filter, the VCA, volume and pan.
@@ -1284,7 +1476,18 @@ private:
             if (vc.filterOpen) vc.filter.s1 = 0.0f, vc.filter.s2 = vc.lastIn;
             if (cut != vc.filterCut || reso != vc.filterReso)
             {
+#if defined(__arm__) && defined(NEXUS_SP16)
+                if (cut != lastFilterCut || reso != lastFilterReso)
+                {
+                    vc.filter.set (cutoffHz (cut), resonanceQ (reso));
+                    lastFilterCut = cut, lastFilterReso = reso;
+                    lastFilterA1 = vc.filter.a1, lastFilterA2 = vc.filter.a2, lastFilterA3 = vc.filter.a3, lastFilterK = vc.filter.k;
+                }
+                else
+                    vc.filter.a1 = lastFilterA1, vc.filter.a2 = lastFilterA2, vc.filter.a3 = lastFilterA3, vc.filter.k = lastFilterK;
+#else
                 vc.filter.set (cutoffHz (cut), resonanceQ (reso));
+#endif
                 vc.filterCut = cut, vc.filterReso = reso;
             }
         }
@@ -1293,8 +1496,18 @@ private:
         const float p = std::clamp (v (ParamId::pan) + spreadAt * v (ParamId::spread) + mod[Target::pan], -1.0f, 1.0f);
         if (p != vc.panAt)
         {
+#if defined(__arm__) && defined(NEXUS_SP16)
+            if (p != lastPanAt)
+            {
+                const float angle = (p + 1.0f) * 0.78539816f;
+                lastPanL = std::cos (angle), lastPanR = std::sin (angle);
+                lastPanAt = p;
+            }
+            vc.panToL = lastPanL, vc.panToR = lastPanR;
+#else
             const float angle = (p + 1.0f) * 0.78539816f;
             vc.panToL = std::cos (angle), vc.panToR = std::sin (angle);
+#endif
             vc.panAt = p;
         }
         const float targetL = vc.panToL, targetR = vc.panToR;
@@ -1302,6 +1515,29 @@ private:
         const float gainStep = (gainTo - vc.vca) / (float) block;
         const float lStep = (targetL - vc.panL) / (float) block, rStep = (targetR - vc.panR) / (float) block;
         float g = vc.vca, gl = vc.panL, gr = vc.panR, peak = 0.0f;
+#if defined(__arm__) && defined(NEXUS_SP16)
+        auto mixVoice = [&] (auto modeTag) {
+            constexpr int m = decltype (modeTag)::value;
+            for (int n = 0; n < block; ++n)
+            {
+                float x = vc.out[n] + (vc.aux[n] - vc.out[n]) * aux;
+                vc.lastIn = x;
+                if constexpr (m >= 0) x = vc.filter.process<m> (x);
+                g += gainStep, gl += lStep, gr += rStep;
+                x *= g;
+                peak = std::max (peak, std::fabs (x));
+                mixL[n] += x * gl, mixR[n] += x * gr;
+            }
+        };
+        if (open)
+            mixVoice (std::integral_constant<int, -1> {});
+        else if (filter == 0)
+            mixVoice (std::integral_constant<int, 0> {});
+        else if (filter == 1)
+            mixVoice (std::integral_constant<int, 1> {});
+        else
+            mixVoice (std::integral_constant<int, 2> {});
+#else
         for (int n = 0; n < block; ++n)
         {
             float x = vc.out[n] + (vc.aux[n] - vc.out[n]) * aux;
@@ -1313,6 +1549,7 @@ private:
             peak = std::max (peak, std::fabs (x));
             mixL[n] += x * gl, mixR[n] += x * gr;
         }
+#endif
         vc.vca = gainTo, vc.panL = targetL, vc.panR = targetR;
         vc.peak = std::max (peak, vc.peak * 0.995f);
         if (vc.fading)
@@ -1358,6 +1595,13 @@ private:
     uint32_t telSounding = 0, telGated = 0;
     int telNewest = -1;
     bool ticked = false;
+#if defined(__arm__) && defined(NEXUS_SP16)
+    float lastFilterCut = -1.0f, lastFilterReso = -1.0f;
+    float lastFilterA1 = 1.0f, lastFilterA2 = 0.0f, lastFilterA3 = 0.0f, lastFilterK = 2.0f;
+    float lastSinP[2] { -1.0f, -1.0f }, lastSinV[2] {};
+    float lastDriftHz = -1.0f, lastDriftCoef = 0.0f;
+    float lastPanAt = 2.0f, lastPanL = 0.0f, lastPanR = 0.0f;
+#endif
     uint32_t ages = 0, noteCounter = 0;
     static constexpr int stackCapacity = 16;
     int stack[stackCapacity] {};

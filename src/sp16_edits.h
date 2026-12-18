@@ -25,7 +25,8 @@ struct Edits
         written.store (at + 1, std::memory_order_release);
     }
     // [audio thread, or flush] Hands the queue to the host, as far as it takes it; asks to be called again otherwise.
-    void send (const clap_host* host, const clap_input_events* in, const clap_output_events* out)
+    template <typename Apply>
+    void send (const clap_host* host, const clap_input_events* in, const clap_output_events* out, Apply&& apply)
     {
         const unsigned end = written.load (std::memory_order_acquire);
         unsigned r = read.load (std::memory_order_relaxed);
@@ -56,6 +57,7 @@ struct Edits
                     v.note_id = v.port_index = v.channel = v.key = -1;
                     v.value = e.value;
                     if (! out->try_push (out, &v.header)) break;
+                    apply (e.id, e.value);
                 }
             }
             else

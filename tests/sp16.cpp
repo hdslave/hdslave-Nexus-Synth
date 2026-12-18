@@ -35,12 +35,13 @@ int redraws = 0, flushes = 0, marks = 0, rescans = 0, callbacks = 0, timersLive 
 uint32_t timerPeriod = 0;
 clap_id suggested = CLAP_INVALID_ID;
 constexpr clap_id timerId = 42;
+std::function<void()> onFlushRequest;
 
 const void* hostExtension (const clap_host*, const char* id)
 {
     static const clap_host_remote_controls remote { [] (const clap_host*) {}, [] (const clap_host*, clap_id page) { suggested = page, ++suggestions; } };
     static const clap_host_params params { [] (const clap_host*, clap_param_rescan_flags) { ++rescans; }, [] (const clap_host*, clap_id, clap_param_clear_flags) {},
-                                           [] (const clap_host*) { ++flushes; } };
+                                           [] (const clap_host*) { ++flushes; if (onFlushRequest) onFlushRequest(); } };
     static const clap_host_state state { [] (const clap_host*) { ++marks; } };
     static const sixteen_host_screen_t display { sizeof (sixteen_host_screen_t), SIXTEEN_SCREEN_VERSION, [] (const void*) { ++redraws; } };
     static const clap_host_timer_support timers {
@@ -106,18 +107,25 @@ struct Inputs
         store.emplace_back (sizeof (T));
         std::memcpy (store.back().data(), &e, sizeof (T));
     }
-    void param (clap_id id, double v)
+    void param (clap_id id, double v, uint32_t time = 0)
     {
         clap_event_param_value e {};
-        e.header = { sizeof (e), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0 };
+        e.header = { sizeof (e), time, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0 };
         e.param_id = id, e.note_id = e.port_index = e.channel = e.key = -1, e.value = v;
         add (e);
     }
-    void note (uint16_t type, int key, int32_t id = -1)
+    void note (uint16_t type, int key, int32_t id = -1, double velocity = 0.8)
     {
         clap_event_note e {};
         e.header = { sizeof (e), 0, CLAP_CORE_EVENT_SPACE_ID, type, 0 };
-        e.note_id = id, e.port_index = 0, e.channel = 0, e.key = (int16_t) key, e.velocity = 0.8;
+        e.note_id = id, e.port_index = 0, e.channel = 0, e.key = (int16_t) key, e.velocity = velocity;
+        add (e);
+    }
+    void expression (clap_id exprId, int key, int32_t id, double value)
+    {
+        clap_event_note_expression e {};
+        e.header = { sizeof (e), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_EXPRESSION, 0 };
+        e.expression_id = exprId, e.note_id = id, e.port_index = 0, e.channel = 0, e.key = (int16_t) key, e.value = value;
         add (e);
     }
 };
@@ -791,6 +799,231 @@ void testNoteIds()
     CHECK (play ({ { CLAP_EVENT_NOTE_ON, -1 }, { CLAP_EVENT_NOTE_ON, -1 }, { CLAP_EVENT_NOTE_OFF, -1 } }) < 1e-4f);
     CHECK (play ({ { CLAP_EVENT_NOTE_ON, 10 }, { CLAP_EVENT_NOTE_ON, 11 }, { CLAP_EVENT_NOTE_CHOKE, 10 } }) > 0.01f);
     CHECK (play ({ { CLAP_EVENT_NOTE_ON, 10 }, { CLAP_EVENT_NOTE_ON, 11 }, { CLAP_EVENT_NOTE_CHOKE, 11 } }) < 1e-4f);
+    // NOTE_ON with velocity 0.0 respects note_id just like NOTE_OFF.
+    {
+        Instance a;
+        Inputs in;
+        in.note (CLAP_EVENT_NOTE_ON, 60, 10, 0.8);
+        in.note (CLAP_EVENT_NOTE_ON, 60, 11, 0.8);
+        in.note (CLAP_EVENT_NOTE_ON, 60, 10, 0.0);
+        a.block (&in);
+        float late = 0.0f;
+        for (int b = 0; b < 2100; ++b)
+        {
+            const float peak = a.block();
+            if (b >= 2000) late = std::max (late, peak);
+        }
+        CHECK (late > 0.01f);
+    }
+}
+
+void testRegressions()
+{
+    // 1. Same-block screen edit vs host PARAM_VALUE at frame t > 0: cancelled edit must not leak into frames 0..t-1,
+    //    and a full output queue must not let p.engine diverge from out_events.
+    {
+        Instance a;
+        a.screen->on_open (a.p, 780, 285);
+        a.tap (groupTab (2).x, groupTab (2).y); // ENV tab, ENV 1 bank: card(5) is volume
+        a.set (ParamId::model, 8);
+        a.set (ParamId::ampMode, Amp::drone);
+        a.set (ParamId::volume, 0.0);
+        a.notes (CLAP_EVENT_NOTE_ON, { 60 });
+        a.blocks (20);
+        a.out.clear();
+
+        CHECK (a.touch (SIXTEEN_TOUCH_DOWN, card (5).x, card (5).y));
+        CHECK (a.touch (SIXTEEN_TOUCH_MOVE, card (5).x, card (5).y - 120));
+        Inputs in;
+        in.param (ParamId::volume, 0.0, 48);
+        const float cancelledPeak = a.block (&in);
+        CHECK (cancelledPeak == 0.0f);
+        CHECK (a.out.values.empty());
+        CHECK (a.get (ParamId::volume) == 0.0);
+        CHECK (a.touch (SIXTEEN_TOUCH_UP, card (5).x, card (5).y - 120));
+        a.block();
+
+        // Output queue full: room for GESTURE_BEGIN only, not PARAM_VALUE -> engine stays silent until host accepts VALUE.
+        a.set (ParamId::volume, 0.0);
+        a.block();
+        a.out.clear();
+        a.out.room = 1;
+        CHECK (a.touch (SIXTEEN_TOUCH_DOWN, card (5).x, card (5).y));
+        CHECK (a.touch (SIXTEEN_TOUCH_MOVE, card (5).x, card (5).y - 120));
+        CHECK (a.block() == 0.0f);
+        CHECK (a.out.values.empty());
+        a.out.room = 100000;
+        const float syncedPeak = a.block();
+        CHECK (syncedPeak > 0.01f && ! a.out.values.empty());
+        CHECK (a.touch (SIXTEEN_TOUCH_UP, card (5).x, card (5).y - 120));
+        a.block();
+        a.screen->on_close (a.p);
+    }
+
+    // 2. setAll() bumps edits.generation before finishEdit/flush and before writing p.values[]; !p.active edits apply.
+    {
+        Instance a;
+        a.screen->on_open (a.p, 780, 285);
+        CHECK (a.touch (SIXTEEN_TOUCH_DOWN, card (2).x, card (2).y));
+        CHECK (a.touch (SIXTEEN_TOUCH_MOVE, card (2).x, card (2).y - 80));
+        a.block();
+        CHECK (a.touch (SIXTEEN_TOUCH_MOVE, card (2).x, card (2).y - 120));
+        a.out.clear();
+        onFlushRequest = [&] {
+            Inputs none;
+            a.params->flush (a.p, &none.in, &a.out.events);
+        };
+        const auto* presets = static_cast<const clap_plugin_preset_load*> (a.p->get_extension (a.p, CLAP_EXT_PRESET_LOAD));
+        CHECK (presets && presets->from_location (a.p, CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, nullptr, "saw-lead"));
+        onFlushRequest = nullptr;
+        CHECK (a.out.values.empty() && a.out.open.empty() && ! a.out.broken);
+        a.screen->on_close (a.p);
+
+        // Inactive screen edit updates values/engine immediately.
+        Instance b;
+        b.screen->on_open (b.p, 780, 285);
+        b.p->stop_processing (b.p);
+        b.p->deactivate (b.p);
+        CHECK (b.touch (SIXTEEN_TOUCH_DOWN, card (2).x, card (2).y));
+        CHECK (b.touch (SIXTEEN_TOUCH_MOVE, card (2).x, card (2).y - 100));
+        CHECK (b.touch (SIXTEEN_TOUCH_UP, card (2).x, card (2).y - 100));
+        CHECK (b.get (ParamId::harmonics) > 0.7);
+        CHECK (b.p->activate (b.p, 44100.0, 1, 64) && b.p->start_processing (b.p));
+        b.screen->on_close (b.p);
+    }
+
+    // 3. paramsFlush() calls askRedraw(p) when host parameters change.
+    {
+        Instance a;
+        a.screen->on_open (a.p, 780, 285);
+        Surface s;
+        frame (a, s);
+        const int r0 = redraws;
+        a.set (ParamId::harmonics, 0.85);
+        CHECK (redraws == r0 + 1);
+        a.screen->on_close (a.p);
+    }
+
+    // 4. deactivate() and reset() clear Telemetry and deactivate() requests a redraw.
+    {
+        Instance ref;
+        ref.screen->on_open (ref.p, 780, 285);
+        ref.tap (groupTab (1).x, groupTab (1).y); // VOICE tab
+        Surface refSurf;
+        frame (ref, refSurf);
+        ref.screen->on_close (ref.p);
+
+        Instance b;
+        b.screen->on_open (b.p, 780, 285);
+        b.tap (groupTab (1).x, groupTab (1).y);
+        Surface s;
+        frame (b, s);
+        b.notes (CLAP_EVENT_NOTE_ON, { 48, 55, 60, 64 });
+        b.blocks (20);
+        b.tick();
+        frame (b, s);
+        CHECK (! s.sameCanvas (refSurf));
+
+        const int r0 = redraws;
+        b.p->stop_processing (b.p);
+        b.p->deactivate (b.p);
+        CHECK (redraws == r0 + 1);
+        b.tick();
+        frame (b, s);
+        CHECK (s.sameCanvas (refSurf));
+
+        CHECK (b.p->activate (b.p, 44100.0, 1, 64) && b.p->start_processing (b.p));
+        b.notes (CLAP_EVENT_NOTE_ON, { 48, 55, 60, 64 });
+        b.blocks (20);
+        b.tick();
+        frame (b, s);
+        CHECK (! s.sameCanvas (refSurf));
+
+        b.p->reset (b.p);
+        b.tick();
+        frame (b, s);
+        CHECK (s.sameCanvas (refSurf));
+        b.screen->on_close (b.p);
+    }
+
+    // 5. CLAP_EVENT_NOTE_EXPRESSION channel-wide PRESSURE (key == -1) & NaN guard.
+    {
+        Instance a;
+        a.set (ParamId::model, 8);
+        a.set (ParamId::ampMode, Amp::drone);
+        a.set (ParamId::cutoff, 0.0);
+        a.set (ParamId::assignSource0, Source::aftertouch);
+        a.set (ParamId::assignTarget0, Target::cutoff);
+        a.set (ParamId::assign (0, 0), 1.0);
+        a.set (ParamId::assign (0, 0) + 1, 1.0);
+        a.notes (CLAP_EVENT_NOTE_ON, { 60 });
+        float lowPeak = 0.0f;
+        for (int i = 0; i < 20; ++i) lowPeak = std::max (lowPeak, a.block());
+
+        Inputs expr;
+        expr.expression (CLAP_NOTE_EXPRESSION_PRESSURE, -1, -1, 1.0);
+        a.block (&expr);
+        float highPeak = 0.0f;
+        for (int i = 0; i < 20; ++i) highPeak = std::max (highPeak, a.block());
+        CHECK (highPeak > lowPeak * 1.5f);
+
+        Inputs nanExpr;
+        nanExpr.expression (CLAP_NOTE_EXPRESSION_PRESSURE, -1, -1, std::numeric_limits<double>::quiet_NaN());
+        a.block (&nanExpr);
+        for (int i = 0; i < 10; ++i) CHECK (std::isfinite (a.block()));
+    }
+
+    // 6. turnSelector / pushSelector require visible and finishEdit on active drag.
+    {
+        Instance a;
+        CHECK (! a.screen->selector_turn (a.p, 1));
+        CHECK (! a.screen->selector_push (a.p));
+        a.screen->on_open (a.p, 780, 285);
+        CHECK (a.touch (SIXTEEN_TOUCH_DOWN, card (2).x, card (2).y));
+        CHECK (a.touch (SIXTEEN_TOUCH_MOVE, card (2).x, card (2).y - 60));
+        a.block();
+        CHECK (a.out.open.size() == 1);
+        CHECK (a.screen->selector_turn (a.p, 1));
+        a.block();
+        CHECK (a.out.open.empty() && ! a.out.broken);
+        const double h0 = a.get (ParamId::harmonics);
+        a.touch (SIXTEEN_TOUCH_MOVE, card (2).x, card (2).y - 140);
+        a.touch (SIXTEEN_TOUCH_UP, card (2).x, card (2).y - 140);
+        a.block();
+        CHECK (a.get (ParamId::harmonics) == h0);
+        a.screen->on_close (a.p);
+        CHECK (! a.screen->selector_turn (a.p, 1));
+        CHECK (! a.screen->selector_push (a.p));
+    }
+
+    // 7 & 8. Reject out-of-bounds DOWN, do not clamp MOVE/UP travel past edges, refresh on Hit::nothing clearing highlight.
+    {
+        Instance a;
+        a.screen->on_open (a.p, 780, 285);
+        CHECK (! a.touch (SIXTEEN_TOUCH_DOWN, -1, 236));
+        CHECK (! a.touch (SIXTEEN_TOUCH_DOWN, 780, 236));
+        CHECK (! a.touch (SIXTEEN_TOUCH_DOWN, 180, -1));
+        CHECK (! a.touch (SIXTEEN_TOUCH_DOWN, 180, 285));
+
+        a.set (ParamId::harmonics, 0.0);
+        a.block();
+        CHECK (a.touch (SIXTEEN_TOUCH_DOWN, card (2).x, card (2).y));
+        CHECK (a.touch (SIXTEEN_TOUCH_MOVE, card (2).x, -40));
+        CHECK (a.touch (SIXTEEN_TOUCH_UP, card (2).x, -40));
+        a.block();
+        CHECK (a.get (ParamId::harmonics) == 1.0f);
+
+        // Stuck drag highlight cleared by DOWN on Hit::nothing refreshes screen.
+        Surface s;
+        frame (a, s);
+        CHECK (a.touch (SIXTEEN_TOUCH_DOWN, card (2).x, card (2).y));
+        CHECK (a.touch (SIXTEEN_TOUCH_MOVE, card (2).x, card (2).y - 40));
+        frame (a, s);
+        const int r0 = redraws;
+        CHECK (! a.touch (SIXTEEN_TOUCH_DOWN, 10, 22));
+        CHECK (redraws == r0 + 1);
+        a.screen->on_close (a.p);
+    }
 }
 
 // Version 1 (fixed 780 x 285, render every frame): true only when pixels change; the same touches.
@@ -831,6 +1064,7 @@ int main (int argc, char** argv)
     run ("small", testSmallCanvas);
     run ("version1", testVersion1);
     run ("noteids", testNoteIds);
+    run ("regressions", testRegressions);
     entry->deinit();
     std::printf ("%d checks, %d failed\n", checks, failures);
     return failures == 0 ? 0 : 1;

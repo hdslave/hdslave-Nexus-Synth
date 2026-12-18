@@ -106,6 +106,22 @@ public:
         if (gain < 0.0f)
             limiter_.Process (-gain, in_out, size);
         const float post_gain = gain < 0.0f ? 1.0f : gain;
+#if defined(__arm__)
+        if (! bypass_lpg)
+        {
+            lpg_.Process (post_gain * lpg_gain, lpg_frequency, lpg_hf_bleed, in_out, size);
+            for (size_t i = 0; i < size; ++i)
+                in_out[i] = in_out[i] > 1.0f ? 1.0f : (in_out[i] < -1.0f ? -1.0f : in_out[i]);
+        }
+        else
+        {
+            for (size_t i = 0; i < size; ++i)
+            {
+                const float x = in_out[i] * post_gain;
+                in_out[i] = x > 1.0f ? 1.0f : (x < -1.0f ? -1.0f : x);
+            }
+        }
+#else
         if (! bypass_lpg)
             lpg_.Process (post_gain * lpg_gain, lpg_frequency, lpg_hf_bleed, in_out, size);
         else
@@ -114,6 +130,7 @@ public:
         // The DAC's full scale (the firmware's Clip16).
         for (size_t i = 0; i < size; ++i)
             in_out[i] = in_out[i] > 1.0f ? 1.0f : (in_out[i] < -1.0f ? -1.0f : in_out[i]);
+#endif
     }
 
 private:

@@ -30,6 +30,9 @@
 #define PLAITS_DSP_PHYSICAL_MODELLING_RESONATOR_H_
 
 #include "stmlib/dsp/filter.h"
+#if defined(__arm__) && defined(__ARM_NEON) && !defined(NEXUS_NO_NEON)
+#include <arm_neon.h>
+#endif
 
 namespace plaits {
 
@@ -75,6 +78,46 @@ class ResonatorSvf {
       gains[i] = gain[i];
     }
     
+#if defined(__arm__) && defined(__ARM_NEON) && !defined(NEXUS_NO_NEON)
+    if constexpr (batch_size == 4) {
+      uint32_t fpscr;
+      asm volatile("vmrs %0, fpscr" : "=r"(fpscr));
+      if ((fpscr & ((1u << 24) | (3u << 22))) == (1u << 24)) {
+        const float32x4_t vg = vld1q_f32(g);
+        const float32x4_t vrpg = vld1q_f32(r_plus_g);
+        const float32x4_t vh = vld1q_f32(h);
+        const float32x4_t vgain = vld1q_f32(gains);
+        float32x4_t vs1 = vld1q_f32(state_1);
+        float32x4_t vs2 = vld1q_f32(state_2);
+        while (size--) {
+          const float32x4_t vin = vdupq_n_f32(*in++);
+          const float32x4_t hp = vmulq_f32(
+              vsubq_f32(vsubq_f32(vin, vmulq_f32(vrpg, vs1)), vs2), vh);
+          const float32x4_t g_hp = vmulq_f32(vg, hp);
+          const float32x4_t bp = vaddq_f32(g_hp, vs1);
+          vs1 = vaddq_f32(g_hp, bp);
+          const float32x4_t g_bp = vmulq_f32(vg, bp);
+          const float32x4_t lp = vaddq_f32(g_bp, vs2);
+          vs2 = vaddq_f32(g_bp, lp);
+          const float32x4_t prod = vmulq_f32(
+              vgain, (mode == stmlib::FILTER_MODE_LOW_PASS) ? lp : bp);
+          const float s_out = (((0.0f + vgetq_lane_f32(prod, 0)) +
+                                vgetq_lane_f32(prod, 1)) +
+                               vgetq_lane_f32(prod, 2)) +
+                              vgetq_lane_f32(prod, 3);
+          if (add) {
+            *out++ += s_out;
+          } else {
+            *out++ = s_out;
+          }
+        }
+        vst1q_f32(state_1_, vs1);
+        vst1q_f32(state_2_, vs2);
+        return;
+      }
+    }
+#endif
+
     while (size--) {
       float s_in = *in++;
       float s_out = 0.0f;

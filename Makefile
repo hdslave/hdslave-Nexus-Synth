@@ -31,7 +31,7 @@ HEADERS := $(wildcard src/*.h src/ui/*.h) $(VENDOR_HEADERS)
 VENDOR_OBJ := $(patsubst %.cc,$(OUT)/obj/%.o,$(VENDOR))
 OBJ := $(VENDOR_OBJ) $(OUT)/obj/plaits_voice.o
 
-.PHONY: all test bench clean fingerprint-update sanitize render sp16 sp16-test sp16-preview sp16-fingerprint-update sp16-neon-parity
+.PHONY: all test bench clean fingerprint-update sanitize render sp16 sp16-test sp16-preview sp16-fingerprint-update sp16-neon-parity sp16-sanitize
 all: $(OUT)/Nexus.clap
 
 $(OUT)/obj/%.o: %.cc $(VENDOR_HEADERS) Makefile
@@ -87,7 +87,7 @@ bench: $(OUT)/bench
 
 # --- The SP-16 edition ------------------------------------------------------------------------------------------------
 SP16_CXX ?= arm-linux-gnueabi-g++
-SP16_VERSION := 0.1.10-sp16.1
+SP16_VERSION := 0.1.10-sp16.2
 SP16_OPT := -O3 -march=armv7-a -mtune=cortex-a9 -mfpu=neon -mfloat-abi=softfp -ffp-contract=fast -fno-math-errno -fno-trapping-math
 SP16_CXXFLAGS := $(BASE) $(SP16_OPT) -Wno-psabi
 SP16_FLAGS := -DNEXUS_SP16 -DNEXUS_VERSION='"$(SP16_VERSION)"' -Ithird_party/sp16plugins
@@ -159,7 +159,11 @@ $(OUT)/sp16-vfp/nexus.o: src/nexus.cpp $(SP16_HEADERS) Makefile
 	@mkdir -p $(dir $@)
 	$(SP16_CXX) $(SP16_CXXFLAGS) $(SP16_FLAGS) -DNEXUS_NO_NEON $(WARN) -ffunction-sections -fdata-sections -c $< -o $@
 
-$(OUT)/Nexus-sp16-vfp.clap: $(SP16_VENDOR_OBJ) $(OUT)/sp16/obj/plaits_voice.o $(OUT)/sp16-vfp/nexus.o src/exports.map
+$(OUT)/sp16-vfp/resonator.o: third_party/eurorack/plaits/dsp/physical_modelling/resonator.cc $(VENDOR_HEADERS) Makefile
+	@mkdir -p $(dir $@)
+	$(SP16_CXX) $(SP16_CXXFLAGS) -DNEXUS_NO_NEON -w -ffunction-sections -fdata-sections -c $< -o $@
+
+$(OUT)/Nexus-sp16-vfp.clap: $(filter-out $(OUT)/sp16/obj/third_party/eurorack/plaits/dsp/physical_modelling/resonator.o,$(SP16_VENDOR_OBJ)) $(OUT)/sp16-vfp/resonator.o $(OUT)/sp16/obj/plaits_voice.o $(OUT)/sp16-vfp/nexus.o src/exports.map
 	$(SP16_CXX) $(SP16_CXXFLAGS) $(filter %.o,$^) $(LDFLAGS) -o $@
 
 sp16-neon-parity: $(OUT)/Nexus-sp16.clap $(OUT)/Nexus-sp16-vfp.clap $(OUT)/sp16/fingerprint
@@ -172,6 +176,16 @@ sp16-neon-parity: $(OUT)/Nexus-sp16.clap $(OUT)/Nexus-sp16-vfp.clap $(OUT)/sp16/
 
 sp16-fingerprint-update: $(OUT)/Nexus-sp16.clap $(OUT)/sp16/fingerprint
 	$(SP16_RUN) $(OUT)/sp16/fingerprint $(OUT)/Nexus-sp16.clap > tests/fingerprint-sp16.txt
+
+sp16-sanitize: $(SP16_HEADERS) src/nexus.cpp src/plaits_voice.cc tests/sp16.cpp tests/host.cpp tests/wav.h tests/png.h Makefile
+	@mkdir -p $(OUT)/sp16-san
+	$(CXX) $(BASE) $(SP16_FLAGS) $(SAN) -mcpu=cortex-a55 -w -shared src/nexus.cpp src/plaits_voice.cc $(VENDOR) -o $(OUT)/sp16-san/Nexus-sp16.clap
+	$(CXX) -std=c++17 $(SAN) $(WARN) -Wno-stringop-overflow -isystem third_party/eurorack -Ithird_party/clap/include -Ithird_party/sp16plugins -DTEST -DNEXUS_SP16 tests/sp16.cpp -ldl -o $(OUT)/sp16-san/panel
+	$(CXX) -std=c++17 $(SAN) $(WARN) -Wno-stringop-overflow -isystem third_party/eurorack -Ithird_party/clap/include -Ithird_party/sp16plugins -DTEST -DNEXUS_SP16 tests/host.cpp -ldl -o $(OUT)/sp16-san/host
+	ASAN_OPTIONS=abort_on_error=1:detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1:abort_on_error=1:print_stacktrace=1 \
+	    $(OUT)/sp16-san/panel $(OUT)/sp16-san/Nexus-sp16.clap $(OUT)/sp16-san
+	ASAN_OPTIONS=abort_on_error=1:detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1:abort_on_error=1:print_stacktrace=1 \
+	    $(OUT)/sp16-san/host $(OUT)/sp16-san/Nexus-sp16.clap $(OUT)/sp16-san
 
 clean:
 	rm -rf $(OUT)

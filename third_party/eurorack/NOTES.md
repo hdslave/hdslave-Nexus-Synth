@@ -27,5 +27,9 @@ defines `TEST`, so stmlib's ARM inline assembly (`Clip16`, `ClipU16`, `Sqrt`) an
   measured, eight voices of model 18 under qemu-arm, 3,992 calls fell to 649). Defined inline, the compiler reaches it
   directly. The state, its start value (0x21) and every draw are the same, so the output is the same to the bit. The
   MPC build (64-bit ARM) keeps the original definition.
+- `plaits/dsp/physical_modelling/resonator.h`: on 32-bit ARM with NEON (unless `NEXUS_NO_NEON` is defined),
+  `ResonatorSvf<4>::Process` runs the four modal filter lanes in NEON when the FPSCR rounds to nearest with flush to
+  zero, keeping the exact scalar reduction order `(((0.0f + p0) + p1) + p2) + p3` so every bit matches the VFP path.
+  The MPC build (64-bit ARM) keeps the original scalar loop.
 
 Nothing else in `plaits/` or `stmlib/` is changed. Nexus's own adaptation of Plaits' voice is `src/plaits_voice.*`.

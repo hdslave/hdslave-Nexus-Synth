@@ -75,16 +75,28 @@ void editTo (Plugin& p, clap_id id, float v, bool final)
     {
         if (v == p.values[index].load (std::memory_order_relaxed)) return;
         endGesture (p);
-        if (q.room() < 3) return;
+        if (q.room() < (final ? 3u : 4u)) return;
         q.push (id, CLAP_EVENT_PARAM_GESTURE_BEGIN);
         q.open = id, q.last = p.values[index].load (std::memory_order_relaxed);
     }
-    if (v == q.last || (! final && q.room() <= 2)) return;
+    if (v == q.last || q.room() < (final ? 2u : 3u)) return;
     q.last = v;
     p.values[index].store (v, std::memory_order_relaxed);
-    p.mainChanged.store (true, std::memory_order_release);
+    if (! p.active) p.applied[index] = v, p.engine.set ((uint32_t) index, v);
     q.push (id, CLAP_EVENT_PARAM_VALUE, v);
     q.changed = true;
+}
+
+// [audio thread, or flush] Applies a sent edit from the queue so out_events and engine stay in lockstep.
+void applyEdit (Plugin& p, clap_id id, float value)
+{
+    const int index = nexus::paramIndex (id);
+    if (index < 0) return;
+    const bool moved = p.applied[index] != value;
+    p.values[index].store (value, std::memory_order_relaxed);
+    p.applied[index] = value;
+    p.engine.set ((uint32_t) index, value);
+    p.valuesMoved |= moved;
 }
 
 // A value set in one go (a tap, the selector): begin, value, end.
@@ -104,9 +116,8 @@ void suggestPage (Plugin& p)
 // A state or a preset replaced every value: a gesture in progress ends unmarked and its queued values are dropped.
 void editorLoaded (Plugin& p)
 {
-    finishEdit (p, false);
     p.editor.edits.generation.fetch_add (1, std::memory_order_acq_rel);
-    askRedraw (p);
+    finishEdit (p, false);
 }
 
 Plugin& instance (const void* raw) { return of (static_cast<const clap_plugin*> (raw)); }
@@ -141,6 +152,7 @@ void closeScreen (const void* raw)
     auto& p = instance (raw);
     auto& ed = p.editor;
     ed.visible.store (false, std::memory_order_release);
+    p.telemetry.visible.store (false, std::memory_order_release);
     finishEdit (p); // no touch-up arrives after on_close
     if (ed.timer != CLAP_INVALID_ID && ed.timers != nullptr && ed.timers->unregister_timer != nullptr) ed.timers->unregister_timer (p.host, ed.timer);
     ed.timer = CLAP_INVALID_ID;
@@ -165,6 +177,7 @@ void openScreen (const void* raw, uint16_t w, uint16_t h)
     ed.ticking.store (ed.timer != CLAP_INVALID_ID, std::memory_order_relaxed);
     ed.asked.store (false, std::memory_order_release);
     ed.visible.store (true, std::memory_order_release);
+    p.telemetry.visible.store (true, std::memory_order_release);
     suggestPage (p);
     askRedraw (p);
 }
@@ -218,7 +231,8 @@ bool touchAt (const void* raw, int32_t phase, int32_t sx, int32_t sy)
     auto& f = ed.finger;
     auto& panel = p.panel;
     if (! ed.visible.load (std::memory_order_acquire) || ed.w == 0 || ed.h == 0 || phase < SIXTEEN_TOUCH_DOWN || phase > SIXTEEN_TOUCH_UP) return false;
-    const int x = std::clamp<int> (sx, 0, ed.w - 1) * width / ed.w, y = std::clamp<int> (sy, 0, ed.h - 1) * height / ed.h;
+    if (phase == SIXTEEN_TOUCH_DOWN && (sx < 0 || sx >= ed.w || sy < 0 || sy >= ed.h)) return false;
+    const int x = (int) ((int64_t) sx * width / ed.w), y = (int) ((int64_t) sy * height / ed.h);
     const bool up = phase == SIXTEEN_TOUCH_UP;
     if (phase == SIXTEEN_TOUCH_DOWN)
     {
@@ -227,7 +241,7 @@ bool touchAt (const void* raw, int32_t phase, int32_t sx, int32_t sy)
         f.x0 = x, f.y0 = y, f.hit = panel.hit (x, y);
         switch (f.hit.kind)
         {
-            case Hit::nothing: return false;
+            case Hit::nothing: refresh (p); return false;
             case Hit::groupTab: panel.selectGroup (f.hit.index), suggestPage (p); return true;
             case Hit::bankTab: case Hit::picture: panel.selectBank (f.hit.index), suggestPage (p); return true;
             case Hit::modelTile: setOnce (p, ParamId::model, (float) f.hit.index); return true;
@@ -274,8 +288,9 @@ bool touchAt (const void* raw, int32_t phase, int32_t sx, int32_t sy)
 bool turnSelector (const void* raw, int32_t delta)
 {
     using namespace nexus;
-    if (delta == 0) return false;
     auto& p = instance (raw);
+    if (! p.editor.visible.load (std::memory_order_acquire) || delta == 0) return false;
+    finishEdit (p);
     const int now = (int) p.values[ParamId::model].load (std::memory_order_relaxed);
     setOnce (p, ParamId::model, (float) (((now + delta) % modelCount + modelCount) % modelCount));
     refresh (p);
@@ -285,6 +300,7 @@ bool turnSelector (const void* raw, int32_t delta)
 bool pushSelector (const void* raw)
 {
     auto& p = instance (raw);
+    if (! p.editor.visible.load (std::memory_order_acquire)) return false;
     finishEdit (p);
     p.panel.selectGroup ((p.panel.group + 1) % nexus::sp16::groupCount);
     suggestPage (p);

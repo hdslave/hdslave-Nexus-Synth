@@ -263,6 +263,14 @@ void handle (Plugin& p, const clap_event_header* e)
         case CLAP_EVENT_NOTE_ON:
         {
             const auto* n = reinterpret_cast<const clap_event_note*> (e);
+#ifdef NEXUS_SP16
+            if (! (n->velocity > 0.0))
+            {
+                const int key = keyOf (p, *n, true);
+                if (key != -2) p.engine.noteOff (key);
+                break;
+            }
+#endif
             if (n->key >= 0 && n->key < 128)
             {
                 // The key's note now (it takes over any older note on the key). An id names one live note at a time:
@@ -294,8 +302,17 @@ void handle (Plugin& p, const clap_event_header* e)
             clap_event_note named {};
             named.key = x->key, named.note_id = x->note_id;
             const int key = keyOf (p, named, false);
+#ifdef NEXUS_SP16
+            // CLAP_NOTE_EXPRESSION_TUNING is per-note relative tuning; Nexus has only channel-wide pitchBend.
+            if (x->expression_id == CLAP_NOTE_EXPRESSION_PRESSURE && std::isfinite (x->value))
+            {
+                if (key >= 0) p.engine.polyPressure (key, (float) x->value);
+                else if (key == -1) p.engine.pressure ((float) x->value);
+            }
+#else
             if (x->expression_id == CLAP_NOTE_EXPRESSION_PRESSURE && key >= 0)
                 p.engine.polyPressure (key, (float) x->value);
+#endif
             break;
         }
         case CLAP_EVENT_MIDI: midi (p, reinterpret_cast<const clap_event_midi*> (e)->data); break;
@@ -307,7 +324,7 @@ void paramsFlush (const clap_plugin* plugin, const clap_input_events* in, const 
 {
     auto& p = of (plugin);
 #ifdef NEXUS_SP16
-    p.editor.edits.send (p.host, in, out);
+    p.editor.edits.send (p.host, in, out, [&] (clap_id id, float value) { applyEdit (p, id, value); });
 #endif
     const uint32_t count = in != nullptr ? in->size (in) : 0;
     bool changed = false;
@@ -323,6 +340,11 @@ void paramsFlush (const clap_plugin* plugin, const clap_input_events* in, const 
     tellHost (p, out, 0);
     if (changed)
         requestPaint (p);
+#ifdef NEXUS_SP16
+    if (changed)
+        askRedraw (p);
+    p.valuesMoved = false;
+#endif
 }
 
 const clap_plugin_params paramsExtension { paramsCount, paramsInfo, paramsValue, paramsToText, paramsFromText, paramsFlush };
@@ -366,6 +388,9 @@ bool readAll (const clap_istream* s, void* data, uint64_t size)
 void setAll (Plugin& p, const float* values)
 {
     p.outgoing.clear();
+#ifdef NEXUS_SP16
+    editorLoaded (p);
+#endif
     for (int i = 0; i < paramCount; ++i)
         p.values[i].store (values[i], std::memory_order_relaxed);
     p.mainChanged.store (true, std::memory_order_release);
@@ -374,7 +399,7 @@ void setAll (Plugin& p, const float* values)
             p.applied[i] = values[i], p.engine.set ((uint32_t) i, values[i]);
     requestPaint (p);
 #ifdef NEXUS_SP16
-    editorLoaded (p);
+    askRedraw (p);
 #endif
 }
 
@@ -430,6 +455,10 @@ bool presetFromLocation (const clap_plugin* plugin, uint32_t kind, const char*, 
     auto& p = of (plugin);
     const Preset* preset = kind == CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN ? findPreset (key) : nullptr;
     const auto* hostPresets = static_cast<const clap_host_preset_load*> (p.host->get_extension (p.host, CLAP_EXT_PRESET_LOAD));
+#ifdef NEXUS_SP16
+    if (hostPresets == nullptr)
+        hostPresets = static_cast<const clap_host_preset_load*> (p.host->get_extension (p.host, CLAP_EXT_PRESET_LOAD_COMPAT));
+#endif
     if (preset == nullptr)
     {
         if (hostPresets != nullptr && hostPresets->on_error != nullptr)
@@ -533,6 +562,10 @@ void pluginDeactivate (const clap_plugin* plugin)
     auto& p = of (plugin);
     p.active = false;
     p.engine.deactivate();
+#ifdef NEXUS_SP16
+    p.shownNotes = 0, p.shownSounding = 0;
+    askRedraw (p);
+#endif
 }
 bool pluginStart (const clap_plugin*) { return true; }
 void pluginStop (const clap_plugin*) {}
@@ -571,6 +604,9 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
         return CLAP_PROCESS_ERROR;
     float* left = process->audio_outputs[0].data32[0];
     float* right = process->audio_outputs[0].channel_count > 1 ? process->audio_outputs[0].data32[1] : nullptr;
+#ifdef NEXUS_SP16
+    process->audio_outputs[0].constant_mask = 0;
+#endif
 
     // The transport first, then values the main thread changed (a state, a preset, the page), then the events, each
     // stamped with its frame.
@@ -584,7 +620,7 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
                             tempo ? std::min (std::max (t->tempo, 1.0), 1000.0) : 120.0);
     }
 #ifdef NEXUS_SP16
-    p.editor.edits.send (p.host, process->in_events, process->out_events);
+    p.editor.edits.send (p.host, process->in_events, process->out_events, [&] (clap_id id, float value) { applyEdit (p, id, value); });
 #endif
     if (p.mainChanged.exchange (false, std::memory_order_acquire))
         for (int i = 0; i < paramCount; ++i)

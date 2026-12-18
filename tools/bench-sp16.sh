@@ -3,9 +3,9 @@
 # tools/qemu-callback-count.c around each process call of tests/sp16-bench.cpp, which loads the unit binary itself.
 # Runs inside the SP-16 toolchain image; QEMU's plug-in header (qemu-plugin.h of QEMU 7.2, the image's qemu-arm) must
 # be in QEMU_PLUGIN_INCLUDE (default build/: it is not part of this repository).
-#   tools/bench-sp16.sh [SCENE ...]     (default: every model with 1 and 8 voices, the strikes, worst, pad, typical, silent)
+#   tools/bench-sp16.sh [SCENE ...]     (default: every model with 1 and 4 voices, the strikes, worst, pad, typical, silent)
 #   BENCH_RATE=48000 tools/bench-sp16.sh ...   the same at another host rate (48 kHz: no resampling)
-#   from the Mac: docker --context colima-melodee run --rm -v "$PWD:/work" -w /work sp16-toolchain:gcc11-egl sh tools/bench-sp16.sh
+#   from the Mac: docker --context colima run --rm -v "$PWD:/work" -w /work --ulimit stack=268435456 sp16-toolchain:gcc11-egl sh tools/bench-sp16.sh
 set -eu
 cd "$(dirname "$0")/.."
 make -s build/Nexus-sp16.clap SP16_CXX=arm-linux-gnueabi-g++ >/dev/null
@@ -16,7 +16,7 @@ markers=$(arm-linux-gnueabi-nm build/sp16-bench | awk '$3=="bench_begin" {b=$1} 
 if [ "$#" -eq 0 ]; then
     set --
     m=0
-    while [ $m -lt 24 ]; do set -- "$@" "model:$m:1" "model:$m:8"; m=$((m + 1)); done
+    while [ $m -lt 24 ]; do set -- "$@" "model:$m:1" "model:$m:4"; m=$((m + 1)); done
     set -- "$@" strike:2 strike:6 strike:14 strike:16 strike:18 worst pad typical silent
 fi
 for scene do
