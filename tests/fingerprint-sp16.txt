@@ -23,6 +23,10 @@ preset-modal-bell 93470351ba5b06fa
 preset-kick 8a324432b4dde3a1
 preset-snare 88bca3f2c1011d15
 preset-hi-hat 7ef4caccff309e03
+preset-deep-kick f1b0a923d156490d
+preset-dry-snare ea0b40a7e890267c
+preset-sizzle-closed 4a937f6f70c1467f
+preset-sizzle-open 3f6368aab5b93e20
 model-0 e496f0037040a4f7
 model-1 4094305d17859789
 model-2 982bb2c7ba99cb38

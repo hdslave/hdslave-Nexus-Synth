@@ -39,6 +39,20 @@ inline constexpr PresetValue p_kick[] = { { 0, 21.0f }, { 2, 0.45f }, { 3, 0.45f
 inline constexpr PresetValue p_snare[] = { { 0, 22.0f }, { 4, 0.45f } };
 inline constexpr PresetValue p_hi_hat[] = { { 0, 23.0f }, { 3, 0.6f }, { 4, 0.3f } };
 
+// Additional percussion voices. Reference notes are 36 for the kick, 53 for the snare and 60 for both hats.
+inline constexpr PresetValue p_deep_kick[] = {
+    { 0, 21.0f }, { 1, -4.5f }, { 2, 0.402f }, { 3, 0.923f }, { 4, 0.608f }, { 8, 0.146f }, { 23, 0.979f }, { 25, 0.94f }
+};
+inline constexpr PresetValue p_dry_snare[] = {
+    { 0, 22.0f }, { 1, 0.5f }, { 2, 0.439f }, { 3, 0.262f }, { 4, 0.192f }, { 8, 0.061f }, { 23, 0.976f }, { 25, 1.72f }
+};
+inline constexpr PresetValue p_sizzle_closed[] = {
+    { 0, 23.0f }, { 1, 7.2f }, { 2, 0.183f }, { 3, 0.956f }, { 4, 0.268f }, { 8, 0.164f }, { 23, 0.942f }, { 25, 1.62f }
+};
+inline constexpr PresetValue p_sizzle_open[] = {
+    { 0, 23.0f }, { 1, -3.8f }, { 2, 0.089f }, { 3, 0.954f }, { 4, 0.751f }, { 8, 0.258f }, { 23, 0.933f }, { 25, 0.68f }
+};
+
 inline constexpr Preset presetTable[] = {
     { "init", "Init", p_init, 1 },
     { "filter-bass", "Filter Bass", p_filter_bass, 14 },
@@ -65,6 +79,10 @@ inline constexpr Preset presetTable[] = {
     { "kick", "Kick", p_kick, 4 },
     { "snare", "Snare", p_snare, 2 },
     { "hi-hat", "Hi-Hat", p_hi_hat, 3 },
+    { "deep-kick", "Deep Kick", p_deep_kick, 8 },
+    { "dry-snare", "Dry Snare", p_dry_snare, 8 },
+    { "sizzle-closed", "Sizzle Closed", p_sizzle_closed, 8 },
+    { "sizzle-open", "Sizzle Open", p_sizzle_open, 8 },
 };
 constexpr int presetCount = (int) (sizeof (presetTable) / sizeof (presetTable[0]));
 

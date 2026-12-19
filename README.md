@@ -1,5 +1,7 @@
 # hdslave Nexus
 
+**Current release 0.1.11** with SP-16 build 0.1.11-sp16.1. Deep Kick, Dry Snare, Sizzle Closed and Sizzle Open add four analog drum sounds.
+
 > **Work in progress.**
 
 **An 8-voice polyphonic macro-oscillator synthesizer powered by all 24 Mutable Instruments Plaits models, as a CLAP plug-in for the Akai MPC Sample.**
@@ -168,6 +170,16 @@ old values picked a patch that plays an octave below the key). Drawbar Organ pla
 octaves on each key (HARMONICS 0.04; at 0.5 each key played a minor ninth chord, which clashed when chords were
 played). String Ensemble and Wavetable Pad let go sooner: Env 1's release is 400 and 500 ms (it was 1.4 and 1.8 s,
 which rang for 11 and 14 s).
+
+Four additional percussion patches use the same drum models. **Deep Kick** has a lower fundamental and longer
+body than Kick. **Dry Snare** brings out the lower drum head and shortens the noise tail. **Sizzle Closed** and
+**Sizzle Open** move the metallic noise higher, with a short tick and a longer wash respectively. Try MIDI note
+36 for the kick, 53 for the snare and 60 for both hats. All four play chromatically.
+
+The controls were fitted to the median energy decay and spectral balance of 40 drum hits (16 kicks, 16 snares, five
+closed hats and three open hats). Only synthesis settings are stored. The first 25 presets retain their keys,
+order and sounds.
+
 `./build.sh` writes a demo of each to `build/preset-*.wav`.
 
 ## How it compares with the plug-in it follows
@@ -187,7 +199,7 @@ measured: pitch traces, level envelopes and filter spectra (`tests/render.cpp` r
 - the LFO shapes
 - the cycle's shapes
 - the filter's cutoff, modes and resonance
-- the presets' level (within about a decibel; the four changed in 0.1.8 are Nexus's own)
+- the original presets' level (within about a decibel, excluding the four changed in 0.1.8)
 
 **Where they differ:**
 - That plug-in runs Plaits at the host's rate as if it were 44.1 kHz, so at 48 kHz every note plays 147 cents
@@ -242,7 +254,7 @@ Built and tested in Melodee's build image (Debian bookworm, g++ 12) in the Colim
   - the page (its pictures in `build/`)
   - no hardware names in what a player reads; the reported delay against rendered onsets; a flood past the event
     queue sounding the same at any block size; states claiming another version refused
-- `tests/fingerprint.cpp`: a hash of every output sample over 67 scenarios: each preset and each model, the voice
+- `tests/fingerprint.cpp`: a hash of every output sample over 71 scenarios: each preset and each model, the voice
   modes, Slide and Tie, the modulators, the filters, held Chiptune notes (recorded from 0.1.7), three other rates
   and four block sizes.
 - In Melodee's own host: `clap_check` (loads and plays it as Melodee does) and `melodee --melodee-plugin-screen`
@@ -313,11 +325,11 @@ Built in the SP-16 toolchain image (`sp16-toolchain:gcc11-egl`) in the Colima `d
   - `tests/host.cpp`, the MPC edition's tests, on the unit binary (all but the MPC page's own test), plus the four
     voices: the 1-4 ranges, a preset saved with NOTES 6 loading as 4, and a fifth key over four ringing tails
     stopping one of them. Tests that need six or eight voices take unison 2 or 1 there.
-  - the sound's fingerprint against `tests/fingerprint-sp16.txt` (67 hashes; the ARMv7 build's output differs from
+  - the sound's fingerprint against `tests/fingerprint-sp16.txt` (71 hashes; the ARMv7 build's output differs from
     the MPC build's in the last bits, so it has hashes of its own). `make sp16-fingerprint-update` writes them again,
     only after a change meant to change the sound.
 - `make sp16-neon-parity` builds the unit binary without NEON (`-DNEXUS_NO_NEON` on `nexus.cpp` and `resonator.cc`) and checks it against the
-  fingerprints, then renders all 67 scenarios with the FPSCR rounding toward +infinity, where the NEON build must
+  fingerprints, then renders all 71 scenarios with the FPSCR rounding toward +infinity, where the NEON build must
   fall back to the scalar loop, and requires both builds' hashes to match. A build taking NEON whatever the rounding
   mode fails it.
 - `make sp16-sanitize` runs `tests/sp16.cpp` and `tests/host.cpp` built with `-DNEXUS_SP16` under AddressSanitizer and UBSan.

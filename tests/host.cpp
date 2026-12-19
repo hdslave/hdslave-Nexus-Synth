@@ -405,7 +405,7 @@ void testPresets (const std::string& folder)
     CHECK (pf != nullptr && pf->count (pf) == 1);
     std::set<std::string> keys;
     for (const auto& p : presetTable) CHECK (keys.insert (p.key).second);
-    CHECK (presetCount == 25);
+    CHECK (presetCount == 29);
     for (const auto& p : presetTable)
     {
         Instance a;
@@ -423,6 +423,36 @@ void testPresets (const std::string& folder)
     CHECK (a.preset ("filter-bass") && a.value (ParamId::model) == 0 && a.value (ParamId::frequency) == -12 && a.value (ParamId::voiceMode) == VoiceMode::legato);
     const int errors = presetErrors;
     CHECK (! a.preset ("no-such-preset") && presetErrors == errors + 1);
+}
+
+// Check the duration of the body independently of the strike level. One strike, then the same
+// key at two velocities at the same frame, across different host block sizes.
+void testDrumVoices()
+{
+    struct Drum { const char* key; int model, note; double minMs, maxMs; };
+    const Drum drums[] = { { "deep-kick", 21, 36, 190, 240 }, { "dry-snare", 22, 53, 23, 35 },
+                           { "sizzle-closed", 23, 60, 24, 37 }, { "sizzle-open", 23, 60, 235, 305 } };
+    for (const auto& d : drums)
+    {
+        const std::vector<Cue> hits { On (1200, d.note, 0.88), Off (4800, d.note),
+                                      On (42000, d.note, 0.72), On (42000, d.note, 0.9), Off (44400, d.note) };
+        Instance a, b;
+        CHECK (a.preset (d.key) && b.preset (d.key));
+        CHECK (a.value (ParamId::model) == d.model);
+        const auto x = a.render (48000, hits, 128), y = b.render (48000, hits, 37);
+        CHECK (x.l == y.l && x.r == y.r);
+        double total = 0.0, sum = 0.0;
+        for (int i = 1200; i < 42000; ++i) total += (double) x.l[i] * x.l[i];
+        CHECK (total > 0.0);
+        int at = 1200;
+        while (at < 42000 && sum < 0.9 * total)
+        {
+            sum += (double) x.l[at] * x.l[at];
+            ++at;
+        }
+        const double ms = (at - 1200) / 48.0;
+        CHECK (ms >= d.minMs && ms <= d.maxMs);
+    }
 }
 
 // A4 is 440 Hz at any host rate (the engine runs at 48 kHz and is resampled), and a semitone is a semitone.
@@ -1919,6 +1949,7 @@ int main (int argc, char** argv)
     run ("params", testParams);
     run ("state", testState);
     run ("presets", [&] { testPresets (folder); });
+    run ("drumvoices", testDrumVoices);
     run ("tuning", testTuning);
     run ("blocks", testBlocks);
     run ("voices", testVoices);

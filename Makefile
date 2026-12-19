@@ -53,7 +53,7 @@ $(OUT)/host: tests/host.cpp tests/wav.h tests/png.h $(HEADERS) Makefile
 	@mkdir -p $(OUT)
 	$(CXX) -std=c++17 -O2 $(WARN) -Wno-stringop-overflow -isystem third_party/eurorack -Ithird_party/clap/include -DTEST tests/host.cpp -ldl -o $@
 
-$(OUT)/fingerprint: tests/fingerprint.cpp Makefile
+$(OUT)/fingerprint: tests/fingerprint.cpp src/presets.h src/params.h Makefile
 	@mkdir -p $(OUT)
 	$(CXX) -std=c++17 -O2 $(WARN) -Ithird_party/clap/include tests/fingerprint.cpp -ldl -o $@
 
@@ -87,7 +87,7 @@ bench: $(OUT)/bench
 
 # --- The SP-16 edition ------------------------------------------------------------------------------------------------
 SP16_CXX ?= arm-linux-gnueabi-g++
-SP16_VERSION := 0.1.10-sp16.3
+SP16_VERSION := 0.1.11-sp16.1
 SP16_OPT := -O3 -march=armv7-a -mtune=cortex-a9 -mfpu=neon -mfloat-abi=softfp -ffp-contract=fast -fno-math-errno -fno-trapping-math
 SP16_CXXFLAGS := $(BASE) $(SP16_OPT) -Wno-psabi
 SP16_FLAGS := -DNEXUS_SP16 -DNEXUS_VERSION='"$(SP16_VERSION)"' -Ithird_party/sp16plugins
@@ -142,7 +142,7 @@ $(OUT)/sp16/host: tests/host.cpp tests/wav.h tests/png.h $(SP16_HEADERS) Makefil
 	@mkdir -p $(dir $@)
 	$(SP16_CXX) $(SP16_TEST_FLAGS) -DNEXUS_SP16 tests/host.cpp -static-libstdc++ -static-libgcc -ldl -o $@
 
-$(OUT)/sp16/fingerprint: tests/fingerprint.cpp Makefile
+$(OUT)/sp16/fingerprint: tests/fingerprint.cpp src/presets.h src/params.h Makefile
 	@mkdir -p $(dir $@)
 	$(SP16_CXX) $(SP16_TEST_FLAGS) tests/fingerprint.cpp -static-libstdc++ -static-libgcc -ldl -o $@
 
