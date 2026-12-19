@@ -1,5 +1,7 @@
 # hdslave Nexus
 
+**Downloads** · [SP-16 0.1.11-sp16.1](https://github.com/hdslave/hdslave-Nexus-Synth/releases/download/sp16-v0.1.11-sp16.1/Nexus-0.1.11-sp16.1-SP-16.zip) · [MPC Sample 0.1.11](https://github.com/hdslave/hdslave-Nexus-Synth/releases/download/v0.1.11/hdslave-Nexus-MPC-Sample-v0.1.11.zip)
+
 **Current release 0.1.11** with SP-16 build 0.1.11-sp16.1. Deep Kick, Dry Snare, Sizzle Closed and Sizzle Open add four analog drum sounds.
 
 > **Work in progress.**
