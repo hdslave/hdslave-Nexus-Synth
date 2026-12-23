@@ -59,6 +59,9 @@ You may use these plug-ins to make, perform, record and sell music, including pa
 Copy the folder `hdslave Nexus` (the `.clap`, this README and `licenses/`) to `Melodee/Plugins/` on the card. Pick
 it on a PLUGIN track (SYNTH on Stage). The custom screen uses `melodee.screen/1` on Melodee 0.7 and hdslaveOS based on it. Open Edit on the plug-in track or select PANEL on Stage.
 
+Keep `hdslave Nexus.png` (`assets/picker.png` in this repository) beside the `.clap`: hdslaveOS 1.1 shows it in the
+Plug-ins picker. Other hosts ignore it.
+
 ## Playing it
 
 [![The output scope responds to notes on the Virtual Analog MODEL page](docs/nexus-model.webp)](docs/nexus-model.webp)
