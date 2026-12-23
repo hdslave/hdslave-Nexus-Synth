@@ -961,7 +961,8 @@ private:
         const bool overlap = stackSize > 0;
         pushKey (key);
         const bool retrigger = mode() == VoiceMode::mono || ! overlap || ! voices[0].active || ! voices[0].gate;
-        const uint32_t note = retrigger ? ++noteCounter : voices[0].note;
+        const bool strike = retrigger || repeats (key);
+        const uint32_t note = strike ? ++noteCounter : voices[0].note;
         for (int i = 0; i < maxVoices; ++i)
         {
             Voice& vc = voices[i];
@@ -972,11 +973,19 @@ private:
             }
             const bool glides = overlap && vc.active;
             const float from = glides ? vc.pitch : (float) key;
-            startVoice (vc, key, velocity, note, i, u, retrigger || ! vc.active, from, glides ? glideCoef : 1.0f);
+            startVoice (vc, key, velocity, note, i, u, strike || ! vc.active, from, glides ? glideCoef : 1.0f);
         }
-        if (retrigger) noteStarted (key);
+        if (strike) noteStarted (key);
         else lastKey = key;
     }
+
+    // Legato: whether a note is the key the voices are on already, played again while it is held. On the SP-16 that is a
+    // new note with an id of its own, so it strikes (sp16plugins SPEC 4.4); only another key glides.
+#ifdef NEXUS_SP16
+    bool repeats (int key) const { return voices[0].key == key; }
+#else
+    static constexpr bool repeats (int) { return false; }
+#endif
 
     void noteOffNow (int key)
     {

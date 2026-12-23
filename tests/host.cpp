@@ -634,6 +634,23 @@ void testMonoLegato()
         CHECK_NEAR (semis (frequency (out.l, s, 24960, 26400)), 0.0, 0.05);
         CHECK (rms (out.l, 24000, 25200) < rms (out.l, 22000, 23200) * 1.1);
     }
+#ifdef NEXUS_SP16
+    // Legato, the held key again: a new note, so a new strike. The first note's off leaves it sounding, its own ends it.
+    {
+        auto play = [&] (int amp, std::vector<Cue> hits) {
+            Instance a;
+            hits.insert (hits.begin(), { P (0, voiceMode, VoiceMode::legato), P (0, ampMode, amp), P (0, lpgDecay, 0.6), P (0, env1Release, envKnob (20)) });
+            return a.render (72000, sine (hits)).l;
+        };
+        const auto twice = play (Amp::ping, { OnId (0, 57, 1, 1.0), OnId (24000, 57, 2, 1.0) });
+        CHECK (rms (twice, 24600, 25800) > 2.0 * rms (twice, 22000, 23200));
+        const auto held = play (Amp::drone, { OnId (0, 57, 1, 1.0), OnId (24000, 57, 2, 1.0), OffId (30000, 57, 1), OffId (54000, 57, 2) });
+        CHECK (rms (held, 42000, 54000) > 0.02);
+        CHECK (rms (held, 66000, 72000) < 1e-3);
+        const auto over = play (Amp::ping, { OnId (0, 57, 1, 1.0), OnId (24000, 69, 2, 1.0) });
+        CHECK (rms (over, 24600, 25800) < 1.1 * rms (over, 22000, 23200)); // another key still glides
+    }
+#endif
 }
 
 void testMidi()
