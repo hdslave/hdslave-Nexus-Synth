@@ -862,6 +862,10 @@ void testNoteIds()
     CHECK (play ({ { CLAP_EVENT_NOTE_ON, -1 }, { CLAP_EVENT_NOTE_ON, -1 }, { CLAP_EVENT_NOTE_OFF, -1 } }) < 1e-4f);
     CHECK (play ({ { CLAP_EVENT_NOTE_ON, 10 }, { CLAP_EVENT_NOTE_ON, 11 }, { CLAP_EVENT_NOTE_CHOKE, 10 } }) > 0.01f);
     CHECK (play ({ { CLAP_EVENT_NOTE_ON, 10 }, { CLAP_EVENT_NOTE_ON, 11 }, { CLAP_EVENT_NOTE_CHOKE, 11 } }) < 1e-4f);
+    // The newer note's off first: the older one holds the key until its own. A choked older note holds nothing.
+    CHECK (play ({ { CLAP_EVENT_NOTE_ON, 10 }, { CLAP_EVENT_NOTE_ON, 11 }, { CLAP_EVENT_NOTE_OFF, 11 } }) > 0.01f);
+    CHECK (play ({ { CLAP_EVENT_NOTE_ON, 10 }, { CLAP_EVENT_NOTE_ON, 11 }, { CLAP_EVENT_NOTE_OFF, 11 }, { CLAP_EVENT_NOTE_OFF, 10 } }) < 1e-4f);
+    CHECK (play ({ { CLAP_EVENT_NOTE_ON, 10 }, { CLAP_EVENT_NOTE_ON, 11 }, { CLAP_EVENT_NOTE_CHOKE, 10 }, { CLAP_EVENT_NOTE_OFF, 11 } }) < 1e-4f);
     // NOTE_ON with velocity 0.0 respects note_id just like NOTE_OFF.
     {
         Instance a;
