@@ -13,7 +13,8 @@ After 0.1.11, for the next version: a panel edit or a learned controller, and a 
 block for that parameter, left the host showing the older value while Nexus played the host's. The host is no longer
 told the older one (the MPC build's 0.1.12 fix). After a state the host loads, it is asked to read the values again. The
 models' lookups stay inside their tables, as in the MPC build, whose Plaits sources this one compiles, and a pressure
-that is not a number is ignored. `host_test` checks all of these.
+that is not a number is ignored. A new model, filter mode or AMP mode, or a preset with one, no longer clicks under a held
+note: the old sound falls away over 132 samples at 48 kHz, as in the MPC build. `host_test` checks all of these.
 
 ## hdslave plug-in license
 

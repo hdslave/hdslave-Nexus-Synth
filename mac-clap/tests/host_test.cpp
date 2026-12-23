@@ -600,6 +600,144 @@ bool testModelLookups (const clap_plugin_factory_t* factory, const clap_host_t* 
     return wrong == 0;
 }
 
+// What the next two tests play: values, notes (id: the key) and controllers (id: the number), each at its frame.
+struct PlayCue { uint32_t time; uint16_t type; clap_id id; double value; };
+
+// The left channel of `frames` samples at 48 kHz: the preset `from` (or none), the cues, and at `at` the preset `to` (or none).
+std::vector<float> playCues (const clap_plugin_factory_t* factory, const clap_host_t* host, const char* id, const std::vector<PlayCue>& cues, uint32_t frames,
+                             uint32_t size = 512, const char* from = nullptr, const char* to = nullptr, uint32_t at = 0)
+{
+    std::vector<float> left;
+    const clap_plugin_t* plug = factory->create_plugin (factory, host, id);
+    if (!plug || !plug->init (plug)) return left;
+    const auto* presets = static_cast<const clap_plugin_preset_load_t*> (plug->get_extension (plug, CLAP_EXT_PRESET_LOAD));
+    auto load = [&] (const char* key) { return presets && presets->from_location (plug, CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, nullptr, key); };
+    if ((from && !load (from)) || !plug->activate (plug, 48000.0, 1, 512) || !plug->start_processing (plug)) return left;
+    union Any { clap_event_header_t header; clap_event_param_value_t param; clap_event_note_t note; clap_event_midi_t midi; };
+    float l[512] {}, r[512] {};
+    float* outs[2] = { l, r };
+    clap_audio_buffer_t buffer { outs, nullptr, 2, 0, 0 };
+    StrictHostCtx sink {};
+    const clap_output_events_t out { &sink, strictOutPush };
+    for (uint32_t start = 0; start < frames;)
+    {
+        if (to && start == at && !load (to)) return {};
+        const uint32_t count = std::min (size, (to && start < at ? at : frames) - start);
+        std::vector<Any> events;
+        for (const auto& c : cues)
+        {
+            if (c.time < start || c.time >= start + count) continue;
+            Any a;
+            std::memset (&a, 0, sizeof (a));
+            const uint32_t bytes = c.type == CLAP_EVENT_PARAM_VALUE ? sizeof (a.param) : c.type == CLAP_EVENT_MIDI ? sizeof (a.midi) : sizeof (a.note);
+            a.header = { bytes, c.time - start, CLAP_CORE_EVENT_SPACE_ID, c.type, 0 };
+            if (c.type == CLAP_EVENT_PARAM_VALUE)
+                a.param.param_id = c.id, a.param.note_id = a.param.port_index = a.param.channel = a.param.key = -1, a.param.value = c.value;
+            else if (c.type == CLAP_EVENT_MIDI)
+                a.midi.data[0] = 0xb0, a.midi.data[1] = uint8_t (c.id), a.midi.data[2] = uint8_t (c.value);
+            else
+                a.note.note_id = -1, a.note.key = int16_t (c.id), a.note.velocity = c.value;
+            events.push_back (a);
+        }
+        const clap_input_events_t in { &events,
+            [] (const clap_input_events_t* e) { return (uint32_t) static_cast<const std::vector<Any>*> (e->ctx)->size(); },
+            [] (const clap_input_events_t* e, uint32_t i) { return &(*static_cast<const std::vector<Any>*> (e->ctx))[i].header; } };
+        sink.lastOutTime = 0;
+        clap_process_t proc {};
+        proc.steady_time = int64_t (start);
+        proc.frames_count = count;
+        proc.audio_outputs = &buffer;
+        proc.audio_outputs_count = 1;
+        proc.in_events = &in;
+        proc.out_events = &out;
+        plug->process (plug, &proc);
+        left.insert (left.end(), l, l + count);
+        start += count;
+    }
+    plug->stop_processing (plug);
+    plug->deactivate (plug);
+    plug->destroy (plug);
+    return left;
+}
+
+// A new model, preset, filter mode or amp mode under held keys: the output goes over smoothly. It cut from the old sound to
+// the new within a sample, a click. The largest step in the 600 samples after the change is held against the sound's own.
+bool testSoundChanges (const clap_plugin_factory_t* factory, const clap_host_t* host, const char* id)
+{
+    enum : clap_id { model = 0, ampMode = 9, filterMode = 22, cutoff = 23, resonance = 24 };
+    constexpr uint16_t value = CLAP_EVENT_PARAM_VALUE, on = CLAP_EVENT_NOTE_ON, off = CLAP_EVENT_NOTE_OFF;
+    constexpr uint32_t at = 38400;
+    int wrong = 0, count = 0;
+    auto check = [&] (bool c, const std::string& what) {
+        ++count;
+        if (!c) std::fprintf (stderr, "FAIL: a change under held keys: %s\n", what.c_str()), ++wrong;
+    };
+    auto clicks = [&] (const std::string& name, const char* from, const char* to, std::vector<PlayCue> cues, const std::vector<int>& keys) {
+        for (int key : keys) cues.push_back ({ 128, on, clap_id (key), 0.8 });
+        const auto x = playCues (factory, host, id, cues, at + 9600, 512, from, to, at);
+        auto step = [&] (size_t b, size_t e) { double d = 0.0; for (size_t i = b + 1; i < e; ++i) d = std::max (d, double (std::fabs (x[i] - x[i - 1]))); return d; };
+        if (x.size() != at + 9600) { check (false, name + ": not played"); return; }
+        const double change = step (at - 1, at + 600), own = std::max (step (0, at), step (at + 600, x.size()));
+        check (own > 0.0 && (change <= 0.02 || change <= 2.6 * own), name + ": a step of " + std::to_string (change / std::max (own, 1e-9)) + " times the sound's own");
+    };
+    for (int m = 0; m < 24; ++m)
+        for (int further : { 5, 11 })
+            clicks ("model " + std::to_string (m) + " to " + std::to_string ((m + further) % 24), nullptr, nullptr,
+                    { { 0, value, model, double (m) }, { at, value, model, double ((m + further) % 24) } }, { 48, 55, 64 });
+    for (const char* from : { "filter-bass", "drawbar-organ" })
+    {
+        for (const char* to : { "fm-bells", "wavetable-pad", "saw-lead" }) clicks (std::string (from) + " to " + to, from, to, {}, { 48 });
+        for (int key : { 36, 43 })
+            for (int mode = 0; mode < 4; ++mode)
+            {
+                const std::string name = std::string (from) + ", key " + std::to_string (key);
+                if (mode < 3) clicks (name + ", filter " + std::to_string (mode), from, nullptr, { { at, value, filterMode, double (mode) } }, { key });
+                clicks (name + ", amp " + std::to_string (mode), from, nullptr, { { at, value, ampMode, double (mode) } }, { key });
+            }
+    }
+    // The same at any block size, with changes on one frame and before the last one is through.
+    const std::vector<PlayCue> busy { { 0, value, model, 6 }, { 0, value, cutoff, 0.5 }, { 0, value, resonance, 0.6 }, { 100, on, 48, 0.8 }, { 100, on, 55, 0.8 },
+        { 9001, value, model, 13 }, { 9001, value, filterMode, 1 }, { 9040, value, model, 8 }, { 9100, value, filterMode, 2 }, { 9101, value, ampMode, 3 },
+        { 14000, value, model, 2 }, { 14003, on, 60, 0.8 }, { 20000, value, model, 21 }, { 20001, off, 48, 0 }, { 20001, off, 55, 0 }, { 20001, off, 60, 0 } };
+    const auto whole = playCues (factory, host, id, busy, 24000);
+    for (uint32_t size : { 1u, 37u }) check (whole.size() == 24000 && playCues (factory, host, id, busy, 24000, size) == whole, "another sound at another block size");
+    // Nothing of the old sound stays behind: a change under a sounding voice, All Sound Off, and silence follows.
+    const auto stopped = playCues (factory, host, id, { { 0, value, model, 8 }, { 0, on, 48, 0.8 }, { 9600, value, model, 21 }, { 9650, CLAP_EVENT_MIDI, 120, 0 } }, 24000);
+    check (stopped.size() == 24000 && std::any_of (stopped.begin() + 4800, stopped.begin() + 9600, [] (float x) { return std::fabs (x) > 0.01f; })
+               && std::all_of (stopped.begin() + 12000, stopped.end(), [] (float x) { return x == 0.0f; }), "something stays after All Sound Off");
+    if (wrong == 0) std::printf ("ok    models, presets, filter and amp modes change under held keys without a click (%d checks)\n", count);
+    return wrong == 0;
+}
+
+// A key let go and pressed again in the frame of its strike is down: on, off, on holds the note until its next off, in every
+// voice mode and under the pedal. On, on, off and on, off end it.
+bool testRepress (const clap_plugin_factory_t* factory, const clap_host_t* host, const char* id)
+{
+    enum : clap_id { model = 0, lpgDecay = 11, voiceMode = 13, env1Release = 30 };
+    constexpr uint16_t value = CLAP_EVENT_PARAM_VALUE;
+    const PlayCue on { 0, CLAP_EVENT_NOTE_ON, 60, 1.0 }, off { 0, CLAP_EVENT_NOTE_OFF, 60, 0.0 }, end { 24000, CLAP_EVENT_NOTE_OFF, 60, 0.0 };
+    const PlayCue down { 0, CLAP_EVENT_MIDI, 64, 127 }, up { 12000, CLAP_EVENT_MIDI, 64, 0 };
+    int wrong = 0;
+    for (int mode = 0; mode < 3; ++mode)
+    {
+        auto play = [&] (std::vector<PlayCue> cues) {
+            cues.insert (cues.begin(), { { 0, value, model, 10 }, { 0, value, voiceMode, double (mode) }, { 0, value, env1Release, 0 }, { 0, value, lpgDecay, 0 } });
+            return playCues (factory, host, id, cues, 48000);
+        };
+        auto check = [&] (bool c, const char* what) { if (!c) std::fprintf (stderr, "FAIL: a key pressed again, voice mode %d: %s\n", mode, what), ++wrong; };
+        auto level = [] (const std::vector<float>& x, size_t b, size_t e) { double sum = 0.0; for (size_t i = b; i < e && i < x.size(); ++i) sum += double (x[i]) * x[i]; return std::sqrt (sum / double (e - b)); };
+        const auto held = play ({ on, end }), tap = play ({ on, off });
+        check (level (held, 12000, 24000) > 0.02 && level (held, 36000, 48000) < 1e-4, "a held note");
+        check (level (tap, 0, 2400) > 1e-3 && level (tap, 12000, 24000) < 1e-3, "a tap");
+        check (play ({ on, off, on, end }) == held, "on, off, on does not hold");
+        check (play ({ on, off, on, off, on, end }) == held, "twice again does not hold");
+        check (play ({ down, on, off, on, up, end }) == held, "not held once the pedal lifts");
+        check (play ({ on, on, off }) == tap && play ({ on, off, on, off }) == tap, "the last off does not end it");
+    }
+    if (wrong == 0) std::printf ("ok    a key let go and pressed again in one frame is held\n");
+    return wrong == 0;
+}
+
 bool testOnePlugin (const std::string& clapPath, const std::string& snapDir)
 {
     std::string baseName;
@@ -711,7 +849,8 @@ bool testOnePlugin (const std::string& clapPath, const std::string& snapDir)
     if (!testNoteIds (factory, &host, desc->id, plug))
         return false;
     const bool hostStands = testHostValueStands (factory, desc->id);
-    if (!testModelLookups (factory, &host, desc->id) || !hostStands)
+    const bool changesClean = testSoundChanges (factory, &host, desc->id), repressHolds = testRepress (factory, &host, desc->id);
+    if (!testModelLookups (factory, &host, desc->id) || !hostStands || !changesClean || !repressHolds)
         return false;
     if (!plug->activate (plug, 48000.0, 32, 512) || !plug->start_processing (plug))
         return false;
