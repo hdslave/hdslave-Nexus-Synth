@@ -30,6 +30,9 @@
 #include <string>
 #include <vector>
 
+#include <sys/wait.h>
+#include <unistd.h>
+
 namespace
 {
 int failures = 0, checks = 0;
@@ -260,6 +263,33 @@ void run (const char* name, const std::function<void()>& test)
     const int before = failures;
     test();
     std::printf ("%-12s %s\n", name, failures == before ? "ok" : "FAILED");
+}
+
+// The largest step from one sample to the next.
+double largestStep (const std::vector<float>& x)
+{
+    double step = 0.0;
+    for (size_t i = 1; i < x.size(); ++i) step = std::max (step, (double) std::fabs (x[i] - x[i - 1]));
+    return step;
+}
+// Plays in a process of its own, so a crash (or a hang: ten minutes of it) fails a check and not the whole run. True when
+// it ended with all its checks passed.
+bool survives (const std::function<void()>& play)
+{
+    std::fflush (stdout);
+    const pid_t child = fork();
+    if (child == 0)
+    {
+        alarm (600);
+        const int before = failures;
+        play();
+        std::fflush (stdout);
+        _exit (failures == before ? 0 : 1);
+    }
+    int status = 0;
+    if (child < 0 || waitpid (child, &status, 0) != child) return false;
+    if (WIFSIGNALED (status)) std::printf ("  ended by signal %d\n", WTERMSIG (status));
+    return WIFEXITED (status) && WEXITSTATUS (status) == 0;
 }
 
 // --- Tests ------------------------------------------------------------------------------------------------------------
@@ -864,6 +894,158 @@ void testSameFrameDoubleHit()
     }
 }
 
+// A key let go and pressed again in the frame of its strike is down: on, off, on holds the note until the next off, the
+// louder of the hits, once. Also after more pairs, on a key held before, and under the pedal (lifted, it does not take a
+// key that is down). On, on, off (hdslaveOS's retrigger) and on, off still end it.
+void testRepress()
+{
+    using namespace ParamId;
+    auto same = [] (const Stereo& a, const Stereo& b) { return a.l == b.l && a.r == b.r; };
+    for (int mode : { (int) VoiceMode::poly, (int) VoiceMode::mono, (int) VoiceMode::legato })
+    {
+        auto play = [&] (std::vector<Cue> cues) {
+            Instance a;
+            cues.insert (cues.begin(), { P (0, model, 10), P (0, voiceMode, mode), P (0, env1Release, envKnob (20)), P (0, lpgDecay, 0) });
+            return a.render (48000, cues);
+        };
+        const Cue on = On (0, 60, 1.0), soft = On (0, 60, 0.4), off = Off (0, 60), end = Off (24000, 60);
+        const auto held = play ({ on, end });
+        CHECK (rms (held.l, 12000, 24000) > 0.02 && rms (held.l, 36000, 48000) < 1e-4);
+        CHECK (same (play ({ on, off, on, end }), held));
+        CHECK (same (play ({ soft, off, on, end }), held));
+        CHECK (same (play ({ on, off, soft, end }), held));
+        CHECK (same (play ({ on, on, off, on, end }), held));
+        CHECK (same (play ({ on, off, on, off, on, end }), held));
+        // The host's retrigger and a tap end at once.
+        const auto tap = play ({ on, off });
+        CHECK (rms (tap.l, 0, 2400) > 1e-3 && rms (tap.l, 12000, 24000) < 1e-3);
+        CHECK (same (play ({ on, on, off }), tap));
+        CHECK (same (play ({ on, off, on, off }), tap));
+        // A key held before the frame.
+        auto later = [&] (std::vector<Cue> cues) {
+            for (auto& c : cues) c.frame = 9600;
+            cues.insert (cues.begin(), on);
+            cues.push_back (end);
+            return play (cues);
+        };
+        const auto again = later ({ off, on });
+        CHECK (rms (again.l, 14400, 24000) > 0.02 && rms (again.l, 36000, 48000) < 1e-4);
+        CHECK (same (later ({ off, on, off, on }), again));
+        // The pedal down: the key pressed again holds the note by itself once the pedal lifts, and its off ends it.
+        const Cue down = Midi (0, 0xb0, 64, 127), up = Midi (12000, 0xb0, 64, 0);
+        CHECK (same (play ({ down, on, off, on, up, end }), held));
+        CHECK (rms (play ({ down, on, off, up }).l, 18000, 24000) < 1e-3);
+    }
+}
+
+// Table lookups in the vendored models that a modulated or smoothed value took past the table's end (the changes are
+// listed in third_party/eurorack/NOTES.md), at settings a player can make. The first two ended the host.
+void testTables()
+{
+    using namespace ParamId;
+    auto notes8 = [] (std::vector<Cue> c, int lowest, int keys, uint64_t each, uint64_t frames) {
+        uint32_t x = 1;
+        for (uint64_t at = 0; at + each <= frames; at += each)
+        {
+            x = x * 1664525u + 1013904223u;
+            const int key = lowest + (int) ((x >> 16) % (uint32_t) keys);
+            c.push_back (On (at, key, 0.8)), c.push_back (Off (at + each - each / 8, key));
+        }
+        return c;
+    };
+    // Wavetable: Row and Column at the top while the bank moves under an LFO. Smoothed, they reach the last wave exactly,
+    // and the wave after it was read.
+    CHECK (survives ([&] {
+        Instance a;
+        const uint64_t frames = 40 * 48000;
+        const auto out = a.render (frames, notes8 ({ P (0, model, 13), P (0, harmonics, 0.5), P (0, timbre, 1), P (0, morph, 1),
+                                                     P (0, lfo1Rate, rateKnob (8.64f)), P (0, route (0, 1), 1), P (0, route (0, 3), 1) },
+                                                   36, 64, 12000, frames), 512);
+        CHECK (finite (out.l) && finite (out.r) && rms (out.l, 0, frames) > 1e-3);
+    }));
+    // Waveshaping: MORPH moved fast under a note of a few hertz.
+    for (int shape : { 2, 3, 4 })
+        CHECK (survives ([&] {
+            Instance a;
+            const auto out = a.render (4 * 48000, { P (0, model, 9), P (0, harmonics, 1), P (0, timbre, 1), P (0, ParamId::frequency, -48),
+                                                    P (0, lfo1Shape, shape), P (0, lfo1Rate, rateKnob (20)), P (0, route (0, 3), 1),
+                                                    On (0, 0), On (0, 12), On (0, 24), On (0, 36) }, 512);
+            CHECK (finite (out.l) && finite (out.r) && rms (out.l, 0, 4 * 48000) > 1e-3);
+        }));
+    // Wave Terrain: the pitch jumping under an LFO swings the path off the terrain's edge; it read other waves, or what
+    // lies past them, and on AUX the memory before the sine table: steps of half of full scale.
+    for (double aux : { 0.0, 1.0 })
+        for (double hz : { 3.0, 8.64, 20.0 })
+        {
+            Instance a;
+            std::vector<Cue> c { P (0, model, 5), P (0, timbre, 1), P (0, morph, aux > 0.0 ? 0.0 : 0.5), P (0, harmonics, aux > 0.0 ? 1.0 : 0.7),
+                                 P (0, auxMix, aux), P (0, lfo1Shape, 2), P (0, lfo1Rate, rateKnob ((float) hz)), P (0, route (0, 0), 1), On (0, 60) };
+            if (aux == 0.0) c.push_back (On (0, 72)), c.push_back (On (0, 84)), c.push_back (On (0, 96));
+            const auto out = a.render (6 * 48000, c, 512);
+            const double step = largestStep (out.l), bound = aux > 0.0 ? 0.2 : 0.4;
+            if (step >= bound) std::printf ("  Wave Terrain, %s, LFO at %g Hz: a step of %.3f\n", aux > 0.0 ? "AUX" : "OUT", hz, step);
+            CHECK (rms (out.l, 0, 6 * 48000) > 0.01 && step < bound);
+        }
+    // Speech: HARMONICS turned from a word bank to the vowels in mid-word played frames past the end of the phonemes:
+    // up to 12 dB louder than the vowel. It is the vowel's level now, from the word's current frame on.
+    for (int i = 0; i < 24; ++i)
+    {
+        const double from = 0.5 + 0.1 * (i % 6), to = 0.2 + 0.03 * (i % 4), t = 0.1 * (i % 11), m = 0.125 * (i % 9);
+        const int key = 40 + 5 * (i % 8);
+        const uint64_t turn = 2400 + 2400 * (uint64_t) (i % 5);
+        auto play = [&] (double first) {
+            Instance a;
+            return a.render (turn + 48000, { P (0, model, 15), P (0, harmonics, first), P (0, timbre, t), P (0, morph, m), On (0, key, 1.0),
+                                             P (turn, harmonics, to) }, 512).l;
+        };
+        const auto word = play (from), vowel = play (to);
+        const double steady = rms (vowel, turn + 24000, turn + 48000);
+        double loudest = 0.0;
+        for (uint64_t at = turn + 2400; at < turn + 48000; at += 4800) loudest = std::max (loudest, rms (word, at, at + 4800));
+        if (loudest >= 1.6 * steady)
+            std::printf ("  Speech, HARMONICS %.2f to %.2f: %.1f dB over the vowel\n", from, to, 20.0 * std::log10 (loudest / steady));
+        CHECK (steady > 1e-3 && loudest < 1.6 * steady);
+    }
+    // Every model with everything moving to both ends of its range at once (for `make sanitize`, which sees every read).
+    for (int m = 0; m < modelCount; ++m)
+        for (int shape : { 0, 2, 4 })
+            CHECK (survives ([&] {
+                Instance a;
+                std::vector<Cue> c { P (0, model, m), P (0, auxMix, 0.5), P (0, timbreAtt, 1), P (0, morphAtt, shape == 2 ? -1 : 1), P (0, fmAtt, 0.5),
+                                     P (0, lfo1Shape, shape), P (0, lfo1Rate, rateKnob (8.64f)), P (0, lfo2Shape, 3), P (0, lfo2Rate, rateKnob (31)),
+                                     P (0, assignSource0, Source::lfo2), P (0, assignTarget0, Target::harmonics), P (0, assign (0, 0), 1),
+                                     P (0, assignTarget0 + 1, Target::pitch), P (0, assign (0, 1), shape == 4 ? 1 : 0.1) };
+                for (int t = 0; t < 4; ++t) c.push_back (P (0, route (0, t), t == 0 ? (shape == 0 ? 0.0 : 0.7) : 1.0));
+                const uint64_t frames = 3 * 48000;
+                const auto out = a.render (frames, notes8 (c, 12, 97, 4800, frames), 512);
+                CHECK (finite (out.l) && finite (out.r) && peak (out.l) <= 1.0);
+            }));
+    // A pressure that is not a number is no pressure (it went through the assign matrix into the voice).
+    for (int target = Target::pitch; target < Target::count; ++target)
+        CHECK (survives ([&] {
+            auto play = [&] (bool pressed) {
+                Instance a;
+                a.render (4800, { P (0, model, 8), P (0, assignTarget0 + 2, target), P (0, assign (2, 2), 1), On (0, 60, 1.0) });
+                clap_event_note_expression e {};
+                e.header = { sizeof (e), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_EXPRESSION, 0 };
+                e.expression_id = CLAP_NOTE_EXPRESSION_PRESSURE, e.note_id = -1, e.key = 60, e.value = std::nan ("");
+                clap_input_events in { &e, [] (const clap_input_events*) { return 1u; },
+                                       [] (const clap_input_events* x, uint32_t) { return &static_cast<const clap_event_note_expression*> (x->ctx)->header; } };
+                std::vector<float> l (512), r (512);
+                float* outs[2] = { l.data(), r.data() };
+                clap_audio_buffer buffer {};
+                buffer.data32 = outs, buffer.channel_count = 2;
+                clap_output_events none { nullptr, [] (const clap_output_events*, const clap_event_header*) { return true; } };
+                clap_process p {};
+                p.frames_count = 512, p.audio_outputs = &buffer, p.audio_outputs_count = 1, p.in_events = pressed ? &in : nullptr, p.out_events = &none;
+                a.plugin->process (a.plugin, &p);
+                return a.render (4800, {});
+            };
+            const auto out = play (true);
+            CHECK (finite (out.l) && out.l == play (false).l);
+        }));
+}
+
 // Chiptune played with a trigger (every AMP mode but Drone) makes its own envelope and bypasses the gate, as on the
 // module, and with T ATT at 0 that envelope never falls: nothing ended the note. A key let go must go quiet and free
 // its voice in Gate, Ping and Env, with TRIG and without, the Chip Arp preset too, under the pedal and in Mono. Ping
@@ -1404,6 +1586,68 @@ void testModelSwitch()
         }
 }
 
+// A new model, preset, filter mode or amp mode under held keys: the output goes over smoothly. It cut from the old sound to
+// the new within a sample, a click. Measured as the largest step from one sample to the next in the 600 after the change,
+// against the largest the sound has without it, just before and once it has settled.
+void testChanges()
+{
+    using namespace ParamId;
+    const uint64_t at = 38400;
+    auto clicks = [&] (const std::string& name, const char* from, const char* to, std::vector<Cue> c, const std::vector<int>& keys) {
+        Instance a;
+        if (from != nullptr) CHECK (a.preset (from));
+        for (int key : keys) c.push_back (On (128, key));
+        std::vector<Cue> first, second;
+        for (auto cue : c) if (cue.frame < at) first.push_back (cue); else cue.frame -= at, second.push_back (cue);
+        auto l = a.render (at, first).l;
+        if (to != nullptr) CHECK (a.preset (to));
+        const auto after = a.render (9600, second).l;
+        l.insert (l.end(), after.begin(), after.end());
+        auto step = [&] (uint64_t b, uint64_t e) { return largestStep ({ l.begin() + (long) b, l.begin() + (long) e }); };
+        const double change = step (at - 1, at + 600), own = std::max (step (0, at), step (at + 600, l.size()));
+        const bool click = change > 0.02 && change > 2.6 * own;
+        if (click) std::printf ("  %s: a step of %.3f, %.1f times the sound's own\n", name.c_str(), change, change / std::max (own, 1e-6));
+        CHECK (! click);
+    };
+    for (int m = 0; m < modelCount; ++m)
+        for (int further : { 1, 5, 11, 17 })
+        {
+            const int to = (m + further) % modelCount;
+            clicks (std::string (modelChoices[m]) + " to " + modelChoices[to], nullptr, nullptr, { P (0, model, m), P (at, model, to) }, { 48, 55, 64 });
+        }
+    for (const char* from : { "pd-keys", "filter-bass", "drawbar-organ", "terrain-lead", "speech" })
+        for (const char* to : { "fm-bells", "formant-voice", "chord-stab", "noise-sweep", "wavetable-pad", "swarm-pad", "sizzle-closed", "saw-lead", "kick" })
+            clicks (std::string (from) + " to " + to, from, to, {}, { 48 });
+    for (const char* from : { "filter-bass", "saw-lead", "drawbar-organ", "modal-bell" })
+        for (int key : { 36, 43, 48, 55 })
+            for (int mode = 0; mode < 4; ++mode)
+            {
+                const std::string name = std::string (from) + ", key " + std::to_string (key);
+                if (mode < 3) clicks (name + ", filter " + std::to_string (mode), from, nullptr, { P (at, filterMode, mode) }, { key });
+                clicks (name + ", amp " + std::to_string (mode), from, nullptr, { P (at, ampMode, mode) }, { key });
+            }
+    // The same at any block size, with changes inside a block, on one frame and before the last one is through.
+    auto play = [&] (uint32_t size) {
+        Instance a;
+        return a.render (48000, { P (0, model, 6), P (0, cutoff, 0.5), P (0, resonance, 0.6), On (100, 48), On (100, 55), P (9001, model, 13), P (9001, filterMode, 1),
+                                  P (9040, model, 8), P (9100, filterMode, 2), P (9101, ampMode, Amp::drone), P (14000, model, 2), On (14003, 60),
+                                  P (20000, model, 21), Off (20001, 48), Off (20001, 55), Off (20001, 60), P (30000, model, 0), On (30001, 50) }, size);
+    };
+    const auto whole = play (512);
+    CHECK (finite (whole.l) && rms (whole.l, 9000, 20000) > 0.01);
+    for (uint32_t size : { 1u, 37u, 4096u })
+    {
+        const auto other = play (size);
+        CHECK (other.l == whole.l && other.r == whole.r);
+    }
+    // Nothing of the old sound stays behind: a change under a sounding voice, All Sound Off, and silence follows.
+    {
+        Instance a;
+        const auto out = a.render (24000, { P (0, model, 8), On (0, 48), P (9600, model, 21), Midi (9650, 0xb0, 120, 0) }).l;
+        CHECK (rms (out, 4800, 9600) > 0.01 && rms (out, 12000, 24000) == 0.0);
+    }
+}
+
 // Silent: the host may let it sleep; sounding: not.
 void testSleep()
 {
@@ -1506,6 +1750,106 @@ void testScreen (const std::string& folder)
     paint();
     now += 100;
     CHECK (! paint());
+
+    // Put to sleep by the host in the middle of a release (no more process calls): the page comes to rest within a second,
+    // as it looks when the voices have ended, and asks for no more frames. The voices are still there: when the host
+    // calls again it moves again, and a new note finds it awake.
+    for (int p = 0; p < 7; ++p)
+    {
+        auto ask = [&] { const int was = paints; now += 20; paint(); return paints > was; };
+        a.render (4800, { On (0, 60, 0.9), Off (2400, 60) });
+        CHECK (ask());
+        int asked = 0;
+        while (asked < 200 && ask()) ++asked;
+        if (asked >= 60) std::printf ("  page %s asks for frames %d times asleep\n", names[p], asked);
+        CHECK (asked < 60);
+        now += 5000;
+        CHECK (! paint());
+        const auto asleep = pixels;
+        paint (true);
+        CHECK (asleep == pixels);
+        int was = paints;
+        a.render (128, {});
+        CHECK (paints > was);
+        CHECK (ask());
+        a.render (480000, {}); // the release over
+        paint();
+        was = paints;
+        paint (true);
+        CHECK (paints == was);
+        if (p < 2 && asleep != pixels) std::printf ("  page %s asleep is not the page at rest\n", names[p]);
+        CHECK (p >= 2 || asleep == pixels); // (the others show where the shared LFOs, Cycle and Random stopped)
+        in (MELODEE_SCREEN_STEP, 1);
+    }
+}
+
+// The page edits a parameter and the host sets it too (a pot, its automation) in the same block or flush: the host's
+// value is the newer one and wins on both sides, so the page's is not told to the host after it. Every other edit is
+// told, and an edit a full queue refused waits.
+void testHostWins()
+{
+    using namespace ParamId;
+    struct Told
+    {
+        std::vector<std::pair<clap_id, double>> list;
+        bool full = false;
+        clap_output_events out { this, [] (const clap_output_events* o, const clap_event_header* e) {
+            auto& t = *static_cast<Told*> (o->ctx);
+            if (t.full) return false;
+            if (e->type == CLAP_EVENT_PARAM_VALUE)
+            {
+                const auto* v = reinterpret_cast<const clap_event_param_value*> (e);
+                t.list.push_back ({ v->param_id, v->value });
+            }
+            return true;
+        } };
+    };
+    for (int how = 0; how < 3; ++how) // a block; a flush; a flush with nowhere to tell
+    {
+        Instance a;
+        const auto* screen = static_cast<const melodee_screen_t*> (a.plugin->get_extension (a.plugin, MELODEE_SCREEN_CLAP));
+        auto in = [&] (uint32_t kind, int value) { melodee_screen_input_t e { kind, value, 0u }; return screen->input (a.plugin, &e); };
+        auto call = [&] (Told& told, const Events& e, bool block) {
+            if (! block) { a.params->flush (a.plugin, &e.in, how == 2 && ! e.list.empty() ? nullptr : &told.out); return; }
+            std::vector<float> l (128), r (128);
+            float* outs[2] = { l.data(), r.data() };
+            clap_audio_buffer buffer {};
+            buffer.data32 = outs, buffer.channel_count = 2;
+            clap_process p {};
+            p.frames_count = 128, p.audio_outputs = &buffer, p.audio_outputs_count = 1, p.in_events = &e.in, p.out_events = &told.out;
+            a.plugin->process (a.plugin, &p);
+        };
+        const Events nothing;
+        // HARMONICS and TIMBRE edited on the page.
+        in (MELODEE_SCREEN_WHEEL, 2), in (MELODEE_SCREEN_PUSH, 0), in (MELODEE_SCREEN_WHEEL, 10), in (MELODEE_SCREEN_PUSH, 0);
+        in (MELODEE_SCREEN_WHEEL, 1), in (MELODEE_SCREEN_PUSH, 0), in (MELODEE_SCREEN_WHEEL, 20), in (MELODEE_SCREEN_PUSH, 0);
+        const double timbreEdited = a.value (timbre);
+        CHECK (a.value (harmonics) != 0.5 && timbreEdited != 0.5);
+        Told told;
+        Events e;
+        e.param (0, harmonics, 0.25);
+        e.param (0, 9999, 0.25); // not one of ours
+        call (told, e, how == 0);
+        call (told, nothing, how == 0);
+        call (told, nothing, true);
+        CHECK (a.value (harmonics) == 0.25 && a.value (timbre) == timbreEdited);
+        int timbres = 0;
+        for (const auto& [id, value] : told.list)
+        {
+            if (id == harmonics) std::printf ("  the host set 0.25 and was then told %g\n", value);
+            CHECK (id != harmonics);
+            timbres += id == timbre && value == timbreEdited;
+        }
+        CHECK (timbres == 1);
+        // Refused, then told once.
+        in (MELODEE_SCREEN_PUSH, 0), in (MELODEE_SCREEN_WHEEL, 5), in (MELODEE_SCREEN_PUSH, 0);
+        told.list.clear(), told.full = true;
+        call (told, nothing, how == 0);
+        told.full = false;
+        call (told, nothing, how == 0);
+        call (told, nothing, how == 0);
+        CHECK (told.list.size() == 1 && told.list[0].first == timbre && told.list[0].second == a.value (timbre));
+    }
 }
 #endif
 
@@ -1991,15 +2335,19 @@ int main (int argc, char** argv)
     run ("amp", testAmp);
     run ("retrigger", testRetrigger);
     run ("sameframedoublehit", testSameFrameDoubleHit);
+    run ("repress", testRepress);
+    run ("tables", testTables);
     run ("chiptune", testChiptune);
     run ("edges", testEdges);
     run ("review", testReview);
     run ("third", testThird);
     run ("models", [&] { testModels (folder); });
     run ("modelswitch", testModelSwitch);
+    run ("changes", testChanges);
     run ("sleep", testSleep);
 #ifndef NEXUS_SP16
     run ("screen", [&] { testScreen (folder); });
+    run ("hostwins", testHostWins);
 #endif
     run ("playertext", testPlayerText);
     run ("latencytail", testLatencyTail);

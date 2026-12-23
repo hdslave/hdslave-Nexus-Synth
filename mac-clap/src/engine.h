@@ -340,6 +340,7 @@ public:
         toldPlaying = false, toldBeats = 0.0, toldFrame = 0;
         rendered = 0;
         silentFrom = 0;
+        gapBlocks = 0, gapOpen = false;
         head = tail = 0;
         lastStamp = 0;
         stackSize = 0;
@@ -370,7 +371,11 @@ public:
     void choke (int key) { push (Ev { 0, Ev::choke, (uint8_t) (key < 0 || key > 127 ? 255 : key), 0, 0.0f, 0.0 }); }
     void controller (int number, int amount) { push (Ev { 0, Ev::cc, (uint8_t) (number & 127), (uint16_t) (amount & 127), 0.0f, 0.0 }); }
     void pitchBend (float amount) { push (Ev { 0, Ev::bend, 0, 0, std::clamp (amount, -1.0f, 1.0f), 0.0 }); }
-    void polyPressure (int key, float amount) { push (Ev { 0, Ev::polyAt, (uint8_t) (key & 127), 0, std::clamp (amount, 0.0f, 1.0f), 0.0 }); }
+    void polyPressure (int key, float amount)
+    {
+        if (! std::isfinite (amount)) return;
+        push (Ev { 0, Ev::polyAt, (uint8_t) (key & 127), 0, std::clamp (amount, 0.0f, 1.0f), 0.0 });
+    }
     void pressure (float amount) { push (Ev { 0, Ev::chanAt, 0, 0, std::clamp (amount, 0.0f, 1.0f), 0.0 }); }
     // The host's transport at the block's start (beats from the song's top).
     void transport (bool isPlaying, double beats, double bpm)
@@ -447,6 +452,7 @@ private:
         Svf filter;
         int silent = 0;
         float vca = 0.0f, panL = 0.70710678f, panR = 0.70710678f;
+        int opening = 0; // blocks until a model that took over under the note is fully in (openGap())
         float closing = 1.0f; // a Chiptune note let go: the gate closing after it (1 open)
         float peak = 0.0f;
         float out[block], aux[block];
@@ -535,6 +541,7 @@ private:
         vc.fading = false;
         if (! retrigger) return;
         vc.rendered = false;
+        vc.opening = 0;
         vc.age = ++ages;
         vc.velocity = velocity;
         vc.velocityAmount = curvedVelocity (velocity);
@@ -803,6 +810,8 @@ private:
                 if (value[e.index] != e.v)
                 {
                     const int old = (int) value[e.index];
+                    if (e.index == ParamId::model || e.index == ParamId::filterMode || e.index == ParamId::ampMode)
+                        openGap (e.index == ParamId::model);
                     value[e.index] = e.v;
                     dirty = true;
                     // A new voice mode starts clean (held notes are let go).
@@ -884,6 +893,66 @@ private:
                 beatsSample = e.at;
                 break;
         }
+    }
+
+    // --- A new model, filter mode or amp mode under sounding voices ---
+    // The block that takes it would step from the old sound to the new, a click. What is missing at that step (`gap`: where
+    // the old sound had got to, less where the new one starts) is added to the new sound and falls smoothly to nothing
+    // over gapLength samples. Nothing else plays twice, so the change costs next to nothing.
+    // Before the change. A new model starts as in a voice from silence, on empty filters (what the old one left there is in
+    // the gap, and would drain in a few samples), and opens over the same time; a voice struck just now has its own attack.
+    void openGap (bool newModel)
+    {
+        if (! gapOpen) measureGap(); // else this block's first change has the old sound
+        if (newModel)
+            for (auto& vc : voices)
+                if (vc.active && vc.vca != 0.0f)
+                {
+                    vc.filter.clear(), vc.plaits.EmptyGates();
+                    vc.lastIn = vc.vca = 0.0f;
+                    vc.opening = vc.rendered ? gapLength / block : 0;
+                }
+    }
+    // Where each voice's output stands: its last input through its filter, the VCA and the pan.
+    void measureGap()
+    {
+        float l = 0.0f, r = 0.0f;
+        const int filter = iv (ParamId::filterMode);
+        for (const auto& vc : voices)
+        {
+            if (! vc.active || vc.vca == 0.0f) continue;
+            float x = vc.lastIn;
+            if (! vc.filterOpen)
+            {
+                Svf f = vc.filter;
+                x = filter == 0 ? f.process<0> (x) : (filter == 1 ? f.process<1> (x) : f.process<2> (x));
+            }
+            x *= vc.vca;
+            l += x * vc.panL, r += x * vc.panR;
+            gapOpen = true;
+        }
+        if (gapBlocks > 0) // the last change's gap is still closing: from where that is
+        {
+            const float w = gapWeight (gapLength - gapBlocks * block);
+            l += gapL * w, r += gapR * w;
+            gapOpen = true;
+        }
+        if (gapOpen) gapL = l, gapR = r, gapBlocks = gapLength / block;
+    }
+    void closeGap (float* mixL, float* mixR)
+    {
+        if (gapOpen) gapOpen = false, gapL -= mixL[0], gapR -= mixR[0];
+        for (int n = 0; n < block; ++n)
+        {
+            const float w = gapWeight (gapLength - gapBlocks * block + n);
+            mixL[n] += gapL * w, mixR[n] += gapR * w;
+        }
+        --gapBlocks;
+    }
+    static float gapWeight (int at) // 1 to 0, flat at both ends
+    {
+        const float t = (float) at / (float) gapLength;
+        return 1.0f - t * t * (3.0f - 2.0f * t);
     }
 
     // --- One 12-sample block at 48 kHz ------------------------------------------------------------------------------
@@ -1018,6 +1087,7 @@ private:
                 if (newest < 0 || vc.age > voices[newest].age) newest = i;
             }
         }
+        if (gapBlocks > 0) closeGap (mixL, mixR), any = true;
         for (int n = 0; n < block; ++n)
         {
             const uint64_t at = (rendered + (uint64_t) n) & ringMask;
@@ -1181,6 +1251,7 @@ private:
         const float p = std::clamp (v (ParamId::pan) + spreadAt * v (ParamId::spread) + mod[Target::pan], -1.0f, 1.0f);
         const float angle = (p + 1.0f) * 0.78539816f;
         const float targetL = std::cos (angle), targetR = std::sin (angle);
+        if (vc.opening > 0) vca *= 1.0f - gapWeight (gapLength - --vc.opening * block);
         const float gainTo = vc.fading ? 0.0f : vca * level * voiceGain;
         const float gainStep = (gainTo - vc.vca) / (float) block;
         const float lStep = (targetL - vc.panL) / (float) block, rStep = (targetR - vc.panR) / (float) block;
@@ -1272,6 +1343,10 @@ private:
     uint64_t toldFrame = 0;
     uint32_t stampFrame = 0;
     int quietBlocks = 1 << 20;
+    static constexpr int gapLength = 11 * block; // 132 samples, 2.75 ms
+    int gapBlocks = 0;    // of it, still to play (openGap())
+    bool gapOpen = false; // opened by this block's events
+    float gapL = 0.0f, gapR = 0.0f;
     static constexpr uint64_t ringSize = 2048, ringMask = ringSize - 1;
     float ringL[2 * ringSize] {}, ringR[2 * ringSize] {}; // mirrored: each sample at its place and a ring later
     uint64_t silentFrom = 0; // nothing but zeros in the ring from here on

@@ -226,5 +226,7 @@ typedef struct hdslave_desktop_debug_api
     int (*preset_count) (const clap_plugin_t* plugin);
     bool (*preset_load) (const clap_plugin_t* plugin, int index);
     double (*ms_per_full_render) (const clap_plugin_t* plugin, int w, int h, int scale);
+    // Since version 2: a panel edit of one parameter (its gesture's begin, the value and the end).
+    void (*panel_set) (const clap_plugin_t* plugin, clap_id id, double value);
 } hdslave_desktop_debug_api_t;
 }

@@ -51,6 +51,8 @@ public:
     }
 
     bool animating() const { return animated; }
+    // [any thread] At rest though the engine last told of voices sounding (see paint()).
+    bool resting() const { return rests.load (std::memory_order_relaxed); }
 
     bool input (hdui::Key key, int amount, bool shift, hdui::Edits& out)
     {
@@ -109,8 +111,16 @@ public:
             params |= v != seen[i];
             seen[i] = v;
         }
-        const uint32_t sounding = tel.sounding.load (std::memory_order_relaxed);
-        const uint32_t gated = tel.gated.load (std::memory_order_relaxed);
+        // The host stops calling an instrument that has gone quiet, in the middle of a release too, and what the engine
+        // told last then stands still with voices in it. The scope moves with every tick a voice plays: once it has
+        // stood for half a second nothing sounds, and the page comes to rest as it does when the voices end.
+        const uint32_t scopeNow = tel.scopeAt.load (std::memory_order_relaxed);
+        if (scopeNow != scopeSeen || h.nowMs < scopeMovedAt) scopeSeen = scopeNow, scopeMovedAt = h.nowMs;
+        const bool still = h.nowMs - scopeMovedAt >= 500;
+        const uint32_t told = tel.sounding.load (std::memory_order_relaxed);
+        const uint32_t sounding = still ? 0 : told;
+        const uint32_t gated = still ? 0 : tel.gated.load (std::memory_order_relaxed);
+        rests.store (still && told != 0, std::memory_order_relaxed);
         animated = sounding != 0;
         const bool frame = animated && (h.nowMs - frameAt >= 40 || h.nowMs < frameAt);
         const bool voicesMoved = sounding != shownSounding || gated != shownGated;
@@ -266,6 +276,11 @@ private:
         randomTrail[trailLength - 1] = randomShown;
         for (int i = 0; i < maxVoices; ++i)
             levelShown[i] = tel.levels[i].load (std::memory_order_relaxed), keyShown[i] = tel.keys[i].load (std::memory_order_relaxed);
+        if (! animated) // at rest over voices the host put to sleep: as the engine tells it when none is left
+        {
+            env1Shown = env2Shown = 0.0f;
+            std::fill (levelShown, levelShown + maxVoices, 0.0f);
+        }
         // The scope: the newest samples, from a rising zero crossing. Only the MODEL page draws it.
         if (page != plaitsPage) return;
         const uint32_t end = tel.scopeAt.load (std::memory_order_acquire);
@@ -1130,7 +1145,9 @@ private:
     int shownPage = -1;
     uint32_t shownSounding = 0, shownGated = 0;
     bool editing = false, first = true, touched = false, animated = false;
-    uint64_t frameAt = 0;
+    uint64_t frameAt = 0, scopeMovedAt = 0;
+    uint32_t scopeSeen = 0;
+    std::atomic<bool> rests { false };
     static constexpr int scopeSamples = 512;
     float scopeTrace[scopeSamples] {}, scopeGain = 0.05f;
     float lfoShown[2] {}, cycleShown = 0.0f, randomShown = 0.0f, env1Shown = 0.0f, env2Shown = 0.0f, cutoffShown = 1.0f;

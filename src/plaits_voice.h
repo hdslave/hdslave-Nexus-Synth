@@ -101,6 +101,7 @@ public:
         Reset();
     }
     void Reset() { limiter_.Init(); }
+    void EmptyGate() { lpg_.Init(); }
     void Process (float gain, bool bypass_lpg, float lpg_gain, float lpg_frequency, float lpg_hf_bleed, float* in_out, size_t size)
     {
         if (gain < 0.0f)
@@ -147,6 +148,8 @@ public:
     void Render (const NexusPatch& patch, const NexusModulations& modulations, float* out, float* aux, size_t size);
     // Back to silence: the gate shut, the trigger low, the engine reset at the next render.
     void Silence();
+    // Nothing of what it has played is left in the low-pass gates' filters (before another engine takes over).
+    void EmptyGates() { out_post_processor_.EmptyGate(), aux_post_processor_.EmptyGate(); }
     // One block of the low-pass gate's fall, as LPGEnvelope::ProcessLP moves it with DECAY and COLOR: from `state`
     // (1 open) towards `level` (a LEVEL input, compressed as Render compresses it). Nexus closes a Chiptune voice
     // with it, whose engine bypasses the gate while it plays.

@@ -47,6 +47,7 @@ void WaveshapingEngine::Init(BufferAllocator* allocator) {
   previous_shape_ = 0.0f;
   previous_wavefolder_gain_ = 0.0f;
   previous_overtone_gain_ = 0.0f;
+  previous_wild_ = false;
 }
 
 void WaveshapingEngine::Reset() {
@@ -72,9 +73,28 @@ void WaveshapingEngine::Render(
   const float f0 = NoteToFrequency(root);
   const float pw = parameters.morph * 0.45f + 0.5f;
   
+  const float pw_move = fabsf(pw - slope_.pw());  // Nexus: see below.
+  
   // Start from bandlimited slope signal.
   slope_.Render<OSCILLATOR_SHAPE_SLOPE>(f0, pw, out, size);
   triangle_.Render<OSCILLATOR_SHAPE_SLOPE>(f0, 0.5f, aux, size);
+
+  // Nexus: at a few Hz, a fast move of the pulse width makes the slope's
+  // correction so large that the index made from it below no longer fits an
+  // integer. The correction grows with the 4th power of the ratio of the width's
+  // move to the phase's: with up to 16 times f0 a sample, it stays far from that.
+  // Past it, a sample out of range is replaced by one which reads the first
+  // entry of the table. The correction runs on into the next sample, which can
+  // be the next block's.
+  const bool wild = pw_move > 16.0f * static_cast<float>(size) * f0;
+  if (wild || previous_wild_) {
+    for (size_t i = 0; i < size; ++i) {
+      if (!(fabsf(127.0f * out[i] + 128.0f) < 2.0e9f)) {
+        out[i] = 128.0f;
+      }
+    }
+  }
+  previous_wild_ = wild;
 
   // Try to estimate how rich the spectrum is, and reduce the range of the
   // waveshaping control accordingly.

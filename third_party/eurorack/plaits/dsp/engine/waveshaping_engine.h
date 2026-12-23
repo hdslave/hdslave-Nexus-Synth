@@ -54,6 +54,7 @@ class WaveshapingEngine : public Engine {
   float previous_shape_;
   float previous_wavefolder_gain_;
   float previous_overtone_gain_;
+  bool previous_wild_;  // Nexus: see Render().
   
   DISALLOW_COPY_AND_ASSIGN(WaveshapingEngine);
 };

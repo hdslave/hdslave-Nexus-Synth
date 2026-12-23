@@ -77,7 +77,8 @@ class LPCSpeechSynth {
     }
     PlayFrame(
         frames[frame_integral],
-        frames[frame_integral + 1],
+        // Nexus: the last frame of a table, played as it is, has no next one.
+        frames[interpolate ? frame_integral + 1 : frame_integral],
         frame_fractional);
   }
 

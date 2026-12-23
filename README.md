@@ -40,11 +40,21 @@ Built for the Akai MPC Sample running [Melodee](https://github.com/keremimo/melo
 
 The synthesis is Plaits' own open-source code (Émilie Gillet, MIT licence): all 24 engines, the internal decay envelope, the low-pass gate, and the output stage run natively at 48 kHz (as on the hardware module) and resample cleanly to the host rate so sound and tuning stay identical at 44.1, 48, or 96 kHz. A transparent soft limiter keeps eight resonant voices cleanly bounded.
 
-Hosts list it as **hdslave Nexus** (id `com.hdslave.nexus`, version 0.1.11). Not yet run on the MPC itself. An SP-16
-edition for DriftOS, version 0.1.11-sp16.2, is built from the same sources: see [Build for SP-16](#build-for-sp-16).
+Hosts list it as **hdslave Nexus** (id `com.hdslave.nexus`, version 0.1.12). Not yet run on the MPC itself. An SP-16
+edition for DriftOS, version 0.1.12-sp16.2, is built from the same sources: see [Build for SP-16](#build-for-sp-16).
 Version 0.1.10 keeps two notes of one key apart by their CLAP note ids: an older note's off, choke or expression
 leaves a newer note of the same key alone (the SP-16 edition did this first). hdslaveOS and MIDI send id -1, which
 never takes this path, so on the MPC nothing changes; no fingerprint moved.
+Version 0.1.12 (not released yet) fixes two crashes and four faults; one fingerprint moved, the filter modes changed
+under a held note:
+- The Wavetable and Waveshaping models could crash the host under fast modulation. Wave Terrain and Speech read past
+  their tables too, which was heard as jumps and bursts (`third_party/eurorack/NOTES.md`).
+- A key let go and pressed again in the frame of its strike went silent while it was held.
+- The page kept drawing after the host had put the plug-in to sleep in the middle of a release.
+- A parameter changed on the page and by the host in one block left the host showing the page's older value.
+- A new model, filter mode or AMP mode, or a preset with one, clicked under a held note: the output cut from the old
+  sound to the new within a sample. What is missing at that step now falls away smoothly over 132 samples at 48 kHz
+  (2.75 ms), and a new model opens over the same time. Nothing plays twice, and the change comes no later.
 
 ## Donate
 
@@ -58,6 +68,9 @@ You may use these plug-ins to make, perform, record and sell music, including pa
 
 Copy the folder `hdslave Nexus` (the `.clap`, this README and `licenses/`) to `Melodee/Plugins/` on the card. Pick
 it on a PLUGIN track (SYNTH on Stage). The custom screen uses `melodee.screen/1` on Melodee 0.7 and hdslaveOS based on it. Open Edit on the plug-in track or select PANEL on Stage.
+
+Keep `hdslave Nexus.png` (`assets/picker.png` in this repository) beside the `.clap`: hdslaveOS 1.1 shows it in the
+Plug-ins picker. Other hosts ignore it.
 
 ## Playing it
 
@@ -223,7 +236,7 @@ Built and tested in Melodee's build image (Debian bookworm, g++ 12) in the Colim
     ./build.sh fingerprint-update   # only after a change meant to change the sound
     ./build.sh render        # build/render: plays a note script (see tests/render.cpp)
 
-- `tests/host.cpp` (354,064 checks):
+- `tests/host.cpp` (734,202 checks):
   - the description and ports
   - every parameter's text both ways, state, presets
   - A4 at 440 Hz at 22.05 to 96 kHz
@@ -241,6 +254,8 @@ Built and tested in Melodee's build image (Debian bookworm, g++ 12) in the Colim
     the next note is the same, sample for sample, whatever model the voice played before, a 6-op one too; a 6-op
     note choked, silenced or with its model changed under it and back: the next two notes are the same, sample for
     sample, as in an instance that never played
+  - every model, and presets, filter modes and AMP modes, changed under held keys: no step beyond the sound's own, the
+    same at any block size, nothing left behind after All Sound Off
   - edges: values queued over a reset, a key replayed while it rings under NOTES, pedal notes let go before held
     keys, notes shorter than a block, a slide off a pedal-held voice, a glide set with its note, unison raised under
     Mono, the filter coming back in
@@ -249,6 +264,8 @@ Built and tested in Melodee's build image (Debian bookworm, g++ 12) in the Colim
     lowered, note-offs by CLAP note id, NOTES 2 holding two of four keys struck on one frame
   - a third review: the output within +-1 and untouched below about -2 dBFS, a held note's id still known after 32 more
     notes, chokes and All Sound Off fading within a block instead of stepping
+  - a key let go and pressed again in one frame; the vendored models' table lookups under hard modulation; the page
+    at rest once the host stops calling; a host value over the page's edit in the same block or flush
   - sleeping when silent
   - a Random LFO locked to the song's sixteenths: the same value on each as with a straight place, with the place up
     to 0.002 of a quarter off (also in parts), swing 60's ticks and run twice a block, at 127 and 40 BPM; a place
@@ -267,10 +284,10 @@ Built and tested in Melodee's build image (Debian bookworm, g++ 12) in the Colim
 
 | Case | Instructions a block |
 |---|---|
-| Worst: eight 6-op FM voices, every route on, a resonant filter | 589,000 (about 12 % of one core) |
-| Pad: the Wavetable Pad, four notes | 239,600 |
-| Typical: the Saw Lead playing a line | 116,400 |
-| Silent | 10,500 |
+| Worst: eight 6-op FM voices, every route on, a resonant filter | 590,300 (about 12 % of one core) |
+| Pad: the Wavetable Pad, four notes | 241,400 |
+| Typical: the Saw Lead playing a line | 117,100 |
+| Silent | 10,900 |
 
 Eight voices of one model (eight keys held, `bench model:N`) cost from about 225,000 instructions a block (Chiptune,
 Speech: 4.7 % of a core) to 620,000 (Particle: 12.9 %); most models sit between 7 and 12 %.
@@ -288,7 +305,7 @@ measured against rendered onsets). The reported tail is unbounded: at their long
 
 ## Build for SP-16
 
-The SP-16 edition, **0.1.11-sp16.2**, is the same engine, parameters, ids, presets and state as the MPC edition (one
+The SP-16 edition, **0.1.12-sp16.2**, is the same engine, parameters, ids, presets and state as the MPC edition (one
 CLAP id, `com.hdslave.nexus`), compiled with `NEXUS_SP16` for DriftOS on the SP-16: ARMv7-A, Cortex-A9, NEON, softfp,
 glibc 2.13, with libstdc++ and libgcc linked in. In place of the MPC page it has an SP-16 page (`org.sixteen.screen/2`,
 and `/1` for older hosts): a 780 × 285 panel in the MPC page's colours, with the same seven tabs, the six encoder
@@ -305,12 +322,12 @@ differ from the MPC edition (all keeping the same sound to the bit against the f
   lanes in NEON preserving the exact scalar reduction order (`third_party/eurorack/NOTES.md`). Plaits' random state is
   also defined inline on 32-bit ARM, and the SP-16 engine shares filter/pan/LFO-sine caches and skips redundant work on
   silent or unrouted paths.
-- **Legato strikes a repeated key** (since 0.1.11-sp16.2). The held key played again, a new note with its own id,
+- **Legato strikes a repeated key** (since 0.1.12-sp16.2). The held key played again, a new note with its own id,
   strikes and does not only take the voice over. A glide between two keys has no new strike, as on the MPC. No
   fingerprint moved.
-- **Notes of one key end one by one** (since 0.1.11-sp16.2). A pad played and lifted on the key of a held step ends
+- **Notes of one key end one by one** (since 0.1.12-sp16.2). A pad played and lifted on the key of a held step ends
   its own note only: the key sounds until the last note on it ends.
-- **Nothing of the MPC's page** (since 0.1.11-sp16.2): `melodee.screen/1` is not compiled in, and the ZIP holds the
+- **Nothing of the MPC's page** (since 0.1.12-sp16.2): `melodee.screen/1` is not compiled in, and the ZIP holds the
   SP-16 guide and notices alone.
 
 Not yet run on an SP-16.
