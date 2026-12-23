@@ -4,7 +4,6 @@
 // Built with NEXUS_SP16 it is the SP-16 edition: the same engine, parameters, presets and state, with the SP-16's page
 // (sp16.h, sp16_clap.h) and encoder pages in place of Melodee's page.
 #include "engine.h"
-#include "melodee_screen.h"
 #include "params.h"
 #include "presets.h"
 #ifdef NEXUS_SP16
@@ -13,6 +12,7 @@
 #include <sixteen/screen.h>
 #include <memory>
 #else
+#include "melodee_screen.h"
 #include "screen.h"
 #endif
 
@@ -73,13 +73,13 @@ struct Plugin
     bool active = false;
     const clap_host_params* hostParams = nullptr;
     const clap_host_latency* hostLatency = nullptr;
-    // Melodee's page. Values it sets are told to the host from the next process or flush (outgoing).
-    const melodee_screen_host_t* hostScreen = nullptr;
 #ifdef NEXUS_SP16
     // The SP-16's page and the edits it makes (sp16_clap.h).
     sp16::Panel panel { values, telemetry };
     sp16glue::Editor editor;
 #else
+    // Melodee's page. Values it sets are told to the host from the next process or flush (outgoing).
+    const melodee_screen_host_t* hostScreen = nullptr;
     Screen screen { values, telemetry };
 #endif
     RowBits outgoing;
@@ -98,11 +98,15 @@ struct Plugin
 
 Plugin& of (const clap_plugin* p) { return *static_cast<Plugin*> (p->plugin_data); }
 
+#ifdef NEXUS_SP16
+void requestPaint (const Plugin&) {} // Melodee's page only: the SP-16's is asked for with askRedraw
+#else
 void requestPaint (const Plugin& p, uint32_t flags = 0)
 {
     if (p.hostScreen != nullptr && p.hostScreen->redraw != nullptr)
         p.hostScreen->redraw (p.host, flags);
 }
+#endif
 
 bool pushValue (const clap_output_events* out, uint32_t time, clap_id id, double value)
 {
@@ -521,9 +525,10 @@ bool pluginInit (const clap_plugin* plugin)
     }
     p.hostParams = static_cast<const clap_host_params*> (p.host->get_extension (p.host, CLAP_EXT_PARAMS));
     p.hostLatency = static_cast<const clap_host_latency*> (p.host->get_extension (p.host, CLAP_EXT_LATENCY));
-    p.hostScreen = static_cast<const melodee_screen_host_t*> (p.host->get_extension (p.host, MELODEE_SCREEN_CLAP_HOST));
 #ifdef NEXUS_SP16
     initEditor (p);
+#else
+    p.hostScreen = static_cast<const melodee_screen_host_t*> (p.host->get_extension (p.host, MELODEE_SCREEN_CLAP_HOST));
 #endif
     return true;
 }

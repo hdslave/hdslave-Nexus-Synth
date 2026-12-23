@@ -53,6 +53,7 @@ const void* hostExtension (const clap_host*, const char* id)
     if (std::strcmp (id, CLAP_EXT_STATE) == 0) return &state;
     if (std::strcmp (id, SIXTEEN_EXT_SCREEN_HOST) == 0) return &display;
     if (std::strcmp (id, CLAP_EXT_TIMER_SUPPORT) == 0) return &timers;
+    CHECK (std::strncmp (id, "melodee.", 8) != 0); // another device's screen: not this build's business
     return nullptr;
 }
 const clap_host host { CLAP_VERSION, nullptr, "Nexus SP-16 test host", "tests", "", "1", hostExtension, [] (const clap_host*) {},
@@ -1116,6 +1117,18 @@ int main (int argc, char** argv)
     factory = static_cast<const clap_plugin_factory*> (entry->get_factory (CLAP_PLUGIN_FACTORY_ID));
     const auto* d = factory->get_plugin_descriptor (factory, 0);
     CHECK (d && std::strcmp (d->id, "com.hdslave.nexus") == 0 && std::strstr (d->version, "-sp16.") != nullptr);
+    {
+        // Nothing of the MPC's page or pads in the library.
+        std::string bytes;
+        if (FILE* f = std::fopen (argv[1], "rb"))
+        {
+            char buffer[65536];
+            for (size_t n; (n = std::fread (buffer, 1, sizeof (buffer), f)) > 0;) bytes.append (buffer, n);
+            std::fclose (f);
+        }
+        CHECK (bytes.size() > 100000);
+        for (const char* text : { "melodee.screen", "sample.screen", "pad_layout" }) CHECK (bytes.find (text) == std::string::npos);
+    }
     const std::string folder = argv[2];
     run ("pages", testPages);
     run ("drags", testDrags);
