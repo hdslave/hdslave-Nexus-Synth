@@ -259,11 +259,11 @@ bool touchAt (const void* raw, int32_t phase, int32_t sx, int32_t sy)
     }
     if (! f.down) return false;
     const Param& info = paramTable[paramIndex (f.hit.id)];
-    const int dx = x - f.x0, dy = f.y0 - y;
-    if (f.axis == 0 && std::max (std::abs (dx), std::abs (dy)) > slop) f.axis = std::abs (dy) > std::abs (dx) ? 2 : 1;
+    const int dx = x - f.x0, dy = f.y0 - y, still = f.hit.kind == Hit::cell || info.kind == Kind::choice ? tapSlop : slop;
+    if (f.axis == 0 && std::max (std::abs (dx), std::abs (dy)) > still) f.axis = std::abs (dy) > std::abs (dx) ? 2 : 1;
     if (f.axis != 0)
     {
-        const int d = f.axis == 2 ? dy : dx, travel = d > 0 ? std::max (0, d - slop) : std::min (0, d + slop);
+        const int d = f.axis == 2 ? dy : dx, travel = d > 0 ? std::max (0, d - still) : std::min (0, d + still);
         const float step = info.kind == Kind::continuous ? (info.max - info.min) / continuousSpan
                                                          : 1.0f / (info.kind == Kind::integer ? integerStep : choiceStep);
         editTo (p, f.hit.id, f.origin + (float) travel * step, up);

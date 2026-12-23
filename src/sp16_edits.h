@@ -82,6 +82,7 @@ struct Finger
 };
 // Travel before a touch counts as a drag (the resistive panel moves under a still finger), and the drag's scale.
 constexpr int slop = 18;
+constexpr int tapSlop = 25; // the same where a tap does something (a choice, a route): it may drift that far and still be a tap
 constexpr float continuousSpan = 240.0f, integerStep = 12.0f, choiceStep = 16.0f;
 
 struct Editor

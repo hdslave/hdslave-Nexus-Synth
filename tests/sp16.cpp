@@ -550,6 +550,68 @@ void testDrags()
     a.screen->on_close (a.p);
 }
 
+// The panel drifts under a still finger: a tap on a choice or a route still counts up to 25 pixels from where it landed,
+// and past that a drag starts without a jump. A tap on any tab, bank or picture asks for its encoder page, the one
+// shown already too.
+void testTapDrift()
+{
+    Instance a;
+    a.screen->on_open (a.p, 780, 285);
+    const auto list = a.pages();
+    const auto drift = [&] (Point at, int dx, int dy) {
+        a.out.clear();
+        CHECK (a.touch (SIXTEEN_TOUCH_DOWN, at.x, at.y));
+        a.touch (SIXTEEN_TOUCH_MOVE, at.x + dx / 2, at.y + dy / 2);
+        a.touch (SIXTEEN_TOUCH_MOVE, at.x + dx, at.y + dy);
+        a.touch (SIXTEEN_TOUCH_UP, at.x + dx, at.y + dy);
+        a.block();
+        CHECK (a.out.open.empty() && ! a.out.broken);
+    };
+    const Point drifts[] = { { 19, 0 }, { 0, -22 }, { 25, 25 }, { -25, -25 } };
+    for (const auto& pg : list)
+    {
+        if (pg.group != "MOD" && pg.group != "LFO") continue;
+        if (pg.indexInGroup != 0) continue;
+        show (a, pg);
+        for (int slot = 0; slot < 6; ++slot)
+        {
+            const clap_id id = pg.info.param_ids[slot];
+            if (id == CLAP_INVALID_ID || paramTable[paramIndex (id)].kind != Kind::choice) continue;
+            const Param& info = paramTable[paramIndex (id)];
+            for (const Point d : drifts)
+            {
+                const double before = a.get (id);
+                drift (card (slot), d.x, d.y);
+                CHECK (a.get (id) == (before >= info.max ? info.min : before + 1.0) && a.out.begins.size() == 1);
+            }
+            a.set (id, info.min);
+            a.block();
+            drift (card (slot), 30, 0);
+            CHECK (a.get (id) == info.min && a.out.begins.empty()); // a drag, not a step long yet
+            drift (card (slot), 42, 0);
+            CHECK (a.get (id) == info.min + 1);
+        }
+        if (pg.group == "MOD")
+            for (const Point d : drifts)
+            {
+                const clap_id route = ParamId::route (1, 2);
+                const double amount = a.get (route), on = a.get (route + 1);
+                drift (cell (1, 2), d.x, d.y);
+                CHECK (a.get (route) == amount && a.get (route + 1) == 1.0 - on);
+            }
+    }
+    for (int g = 0; g < 7; ++g)
+        for (int again = 0; again < 2; ++again)
+        {
+            const int before = suggestions;
+            a.tap (groupTab (g).x, groupTab (g).y);
+            CHECK (suggestions == before + 1);
+            a.tap (bankTab (0, 1).x, bankTab (0, 1).y); // the middle bank, whichever it is
+            CHECK (suggestions == before + 2);
+        }
+    a.screen->on_close (a.p);
+}
+
 // Closing the page with a finger down ends the gesture (no touch-up follows on_close); a touch after it is refused.
 void testCloseMidDrag()
 {
@@ -1057,6 +1119,7 @@ int main (int argc, char** argv)
     const std::string folder = argv[2];
     run ("pages", testPages);
     run ("drags", testDrags);
+    run ("drift", testTapDrift);
     run ("close", testCloseMidDrag);
     run ("selector", testSelector);
     run ("state", testState);
