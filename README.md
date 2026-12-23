@@ -41,7 +41,7 @@ Built for the Akai MPC Sample running [Melodee](https://github.com/keremimo/melo
 The synthesis is Plaits' own open-source code (Émilie Gillet, MIT licence): all 24 engines, the internal decay envelope, the low-pass gate, and the output stage run natively at 48 kHz (as on the hardware module) and resample cleanly to the host rate so sound and tuning stay identical at 44.1, 48, or 96 kHz. A transparent soft limiter keeps eight resonant voices cleanly bounded.
 
 Hosts list it as **hdslave Nexus** (id `com.hdslave.nexus`, version 0.1.10). Not yet run on the MPC itself. An SP-16
-edition for DriftOS, version 0.1.10-sp16.3, is built from the same sources: see [Build for SP-16](#build-for-sp-16).
+edition for DriftOS, version 0.1.11-sp16.2, is built from the same sources: see [Build for SP-16](#build-for-sp-16).
 Version 0.1.10 keeps two notes of one key apart by their CLAP note ids: an older note's off, choke or expression
 leaves a newer note of the same key alone (the SP-16 edition did this first). hdslaveOS and MIDI send id -1, which
 never takes this path, so on the MPC nothing changes; no fingerprint moved.
@@ -288,7 +288,7 @@ measured against rendered onsets). The reported tail is unbounded: at their long
 
 ## Build for SP-16
 
-The SP-16 edition, **0.1.10-sp16.3**, is the same engine, parameters, ids, presets and state as the MPC edition (one
+The SP-16 edition, **0.1.11-sp16.2**, is the same engine, parameters, ids, presets and state as the MPC edition (one
 CLAP id, `com.hdslave.nexus`), compiled with `NEXUS_SP16` for DriftOS on the SP-16: ARMv7-A, Cortex-A9, NEON, softfp,
 glibc 2.13, with libstdc++ and libgcc linked in. In place of the MPC page it has an SP-16 page (`org.sixteen.screen/2`,
 and `/1` for older hosts): a 780 × 285 panel in the MPC page's colours, with the same seven tabs, the six encoder
@@ -305,28 +305,35 @@ differ from the MPC edition (all keeping the same sound to the bit against the f
   lanes in NEON preserving the exact scalar reduction order (`third_party/eurorack/NOTES.md`). Plaits' random state is
   also defined inline on 32-bit ARM, and the SP-16 engine shares filter/pan/LFO-sine caches and skips redundant work on
   silent or unrouted paths.
+- **Legato strikes a repeated key** (since 0.1.11-sp16.2). The held key played again, a new note with its own id,
+  strikes and does not only take the voice over. A glide between two keys has no new strike, as on the MPC. No
+  fingerprint moved.
+- **Nothing of the MPC's page** (since 0.1.11-sp16.2): `melodee.screen/1` is not compiled in, and the ZIP holds the
+  SP-16 guide and notices alone.
 
 Not yet run on an SP-16.
 
 Built in the SP-16 toolchain image (`sp16-toolchain:gcc11-egl`) in the Colima `default` profile (`colima`):
 
     NEXUS_IMAGE=sp16-toolchain:gcc11-egl ./build.sh -j2 sp16-test sp16-preview
-    tools/package-sp16.sh ~/src/sp16plugins build/Nexus-sp16.clap build/Nexus-0.1.10-sp16.3.zip
+    tools/package-sp16.sh ~/src/sp16plugins
 
 - `make sp16` builds `build/Nexus-sp16.clap` for the unit; `make sp16-preview` an arm64 Linux copy for DriftOS's desktop
-  preview, `build/preview/data/driftos/Plugins/Nexus.clap`.
+  preview, `build/preview/data/driftos/Plugins/Nexus.clap`. `tools/package-sp16.sh` writes the stick ZIP,
+  `build/Nexus-<version>-SP-16.zip`.
 - `make sp16-test` checks the unit binary's glibc versions (`sp16-check-glibc`) and runs, under `qemu-arm -cpu
   cortex-a9` with the SP-16 sysroot:
   - `tests/sp16.cpp`: the 29 encoder pages (every parameter on one, no id twice in a page); a drag in all four
     directions and a tap on every control of every bank, every matrix cell and name, and every model tile, each
-    changing that parameter alone, in one gesture that begins and ends; closing the page, or loading a preset, in
+    changing that parameter alone, in one gesture that begins and ends; a tap that drifts up to 25 pixels on a choice
+    or a route; a tap on any tab or bank suggesting its encoder page; closing the page, or loading a preset, in
     the middle of a drag; the selector; a state saved after page edits and loaded again; two notes of one key told
     apart by id; edit-queue/flush/reset/deactivate/expression/touch-bounds regressions; the redraw requests (at once after a touch, from the timer only when pixels would change, none
     while nothing changes); and every frame painted only inside the canvas, its dirty rectangles covering every
     changed pixel, the page built from them matching a full paint. It writes the panel's pictures to `build/sp16/`.
   - `tests/host.cpp`, the MPC edition's tests, on the unit binary (all but the MPC page's own test), plus the four
     voices: the 1-4 ranges, a preset saved with NOTES 6 loading as 4, and a fifth key over four ringing tails
-    stopping one of them. Tests that need six or eight voices take unison 2 or 1 there.
+    stopping one of them; and the held key struck again in Legato. Tests that need six or eight voices take unison 2 or 1 there.
   - the sound's fingerprint against `tests/fingerprint-sp16.txt` (71 hashes; the ARMv7 build's output differs from
     the MPC build's in the last bits, so it has hashes of its own). `make sp16-fingerprint-update` writes them again,
     only after a change meant to change the sound.

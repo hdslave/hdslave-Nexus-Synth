@@ -3,7 +3,7 @@
 Play 24 macro-oscillator models as a polyphonic synthesizer, with two envelopes, two LFOs, a cycling envelope, a
 random source, a filter and two modulation matrices.
 
-Interface version **0.1.10-sp16.3**, for DriftOS's `org.sixteen.screen/2` page (and `/1` on older hosts). The six
+Version **0.1.11-sp16.2**, for DriftOS's `org.sixteen.screen/2` page (and `/1` on older hosts). The six
 encoders play the six cards along the bottom. Not yet run on an SP-16.
 
 [![The MODEL tab: the model grid, the model's name and its six macros](panel-model.png)](panel-model.png)
@@ -16,15 +16,17 @@ encoders play the six cards along the bottom. Not yet run on an SP-16.
   bank on screen.
 - **The selector:** turning it steps through the models (past the last one back to the first); pushing it steps
   through the tabs.
-- **The model** and the four voice lights stay at the top right on every tab. The SP-16 edition has four voices (the
-  MPC edition eight): NOTES and UNISON go up to 4, and a project saved with more opens with 4.
+- Tap the tab or bank already on screen to bring the encoders back to it from another page.
+- **The model** and the four voice lights stay at the top right on every tab. The SP-16 edition has four voices:
+  NOTES and UNISON go up to 4, and a project saved with more opens with 4.
 
 ## Changing a value
 
 - **Drag** a card up or right to raise its value, down or left to lower it. A drag starts after about 18 pixels, so a
   finger resting on a card changes nothing. A full sweep of a continuous control takes about 240 pixels beyond that;
   a stepped control moves one step every 12 pixels, a choice one every 16.
-- **Tap** a choice (a switch, a mode, a shape) to take its next value. A tap on a knob changes nothing.
+- **Tap** a choice (a switch, a mode, a shape) to take its next value. A tap on a knob changes nothing. A choice, and a
+  cell of a matrix, still counts a tap when the finger drifts up to 25 pixels, so a drag starts there after that.
 - An edit is one gesture for the host, from its first change until the finger lifts, and it marks the project changed.
   Loading a preset or a project in the middle of a drag ends the drag.
 
@@ -39,6 +41,12 @@ encoders play the six cards along the bottom. Not yet run on an SP-16.
 | CYCLE | CYCLE: rise, fall, shape, bipolar, retrigger · RANDOM: mode, rate, sync, division, slew, retrigger | The cycling envelope and the random source's recent values |
 | MOD | A bank for each source (LFO 1, ENV 2, CYCLE, RANDOM) with its four routes and two of its own controls, and a bank of each source's on/off switches | The 4 × 4 route matrix: drag a cell for its amount, tap it to switch the route on or off; tap a source's name for its bank |
 | ASSIGN | SRC 1 to SRC 4: a source and its four amounts · DEST: the four destinations · SRC 1 ON to SRC 4 ON: the switches | The 4 × 4 assign matrix: drag a cell for its amount, tap it to switch it; drag or tap a source or destination name to change it |
+
+## Voice modes
+
+**Mono** strikes on every key. **Poly** plays up to NOTES keys. **Legato** glides from a held key to another with no new
+strike. The held key played again is a new note and strikes, so repeated pads or steps on one key are always heard, even
+when their lengths overlap.
 
 ## Pictures
 
