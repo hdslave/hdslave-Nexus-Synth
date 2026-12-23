@@ -63,7 +63,8 @@ void WavetableEngine::Init(BufferAllocator* allocator) {
 
   diff_out_.Init();
   
-  wave_map_ = allocator->Allocate<const int16_t*>(kNumWavesPerBank);
+  wave_map_ = allocator->Allocate<const int16_t*>(
+      kNumBanks * kNumWavesPerBank);
 }
 
 void WavetableEngine::Reset() {
@@ -108,6 +109,13 @@ inline float WavetableEngine::ReadWave(
       wave_map_[x + y * 8 + z * kNumWavesPerBank],
       phase_integral,
       phase_fractional);
+}
+
+// Nexus: a smoothed position can reach 7.0 (or a hair more) while it moves, and
+// its upper neighbour is then the 9th of 8 waves. Held to the last one, whose
+// weight is the (null) fractional part.
+inline int HoldToGrid(int i) {
+  return static_cast<int>(min(static_cast<uint32_t>(i), uint32_t(7)));
 }
 
 void WavetableEngine::Render(
@@ -174,12 +182,12 @@ void WavetableEngine::Render(
     MAKE_INTEGRAL_FRACTIONAL(p);
     
     {
-      int x0 = x_integral;
-      int x1 = x_integral + 1;
-      int y0 = y_integral;
-      int y1 = y_integral + 1;
-      int z0 = z_integral;
-      int z1 = z_integral + 1;
+      int x0 = HoldToGrid(x_integral);
+      int x1 = HoldToGrid(x_integral + 1);
+      int y0 = HoldToGrid(y_integral);
+      int y1 = HoldToGrid(y_integral + 1);
+      int z0 = HoldToGrid(z_integral);
+      int z1 = HoldToGrid(z_integral + 1);
       
       if (z0 >= 4) {
         z0 = 7 - z0;

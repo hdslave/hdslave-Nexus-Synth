@@ -533,9 +533,7 @@ public:
     }
     void polyPressure (int key, float amount)
     {
-#ifdef NEXUS_SP16
         if (! std::isfinite (amount)) return;
-#endif
         push (Ev { 0, Ev::polyAt, (uint8_t) (key & 127), 0, std::clamp (amount, 0.0f, 1.0f), 0.0 });
     }
     void pressure (float amount)
@@ -876,6 +874,23 @@ private:
         stackSize = w;
     }
 
+    // The key was struck in this batch and has not played a block yet: the new hit joins that strike (true), its
+    // velocity the louder of the two (equal: the first hit's stays). An off that came between them is taken back, from
+    // the release and from the pedal: the key is down again, and its next off ends the note.
+    bool joinStrike (int key, float velocity)
+    {
+        const float curved = curvedVelocity (velocity);
+        bool joined = false;
+        for (auto& vc : voices)
+            if (vc.active && vc.gate && vc.key == key && vc.note == noteCounter && ! vc.rendered)
+            {
+                vc.releaseDue = vc.sustained = false;
+                if (curved > vc.velocityAmount) vc.velocity = velocity, vc.velocityAmount = curved;
+                joined = true;
+            }
+        return joined;
+    }
+
     void noteOnNow (int key, float velocity)
     {
         if (velocity <= 0.0f) { noteOffNow (key); return; }
@@ -887,16 +902,7 @@ private:
             // the hit just before it have rendered only retunes their velocity; the strike, its envelope draws
             // and its glide all stay the first hit's. Guarded by !rendered (a hit after a rendered block is a
             // fresh retrigger) and voices' note == noteCounter (this batch's strike).
-            const float curved = curvedVelocity (velocity);
-            for (const auto& vc : voices)
-                if (vc.active && vc.gate && vc.key == key && vc.note == noteCounter && ! vc.rendered)
-                {
-                    if (curved <= vc.velocityAmount) return; // the first (louder or equal) hit plays whole; tie keeps it
-                    for (auto& w : voices)
-                        if (w.active && w.gate && w.key == key && w.note == noteCounter && ! w.rendered)
-                            w.velocity = velocity, w.velocityAmount = curved;
-                    return;
-                }
+            if (joinStrike (key, velocity)) return;
             // The same key again: the voices on it start over (held or still ringing), so two voices never play one
             // pitch against each other. Past NOTES (other keys held), the oldest note lets go.
             const int maxNotes = std::max (1, std::min (iv (ParamId::notes), maxVoices / u));
@@ -943,23 +949,10 @@ private:
         // Mono/Legato same-batch double hit: same rule as Poly (louder wins, once) for the striking voices
         // that have not rendered yet. Legato's retrigger is already false for a same-key repeat, so without
         // this the louder second hit's velocity never reaches the sounding voices.
-        if (mode() != VoiceMode::poly)
-        {
-            const float curved = curvedVelocity (velocity);
-            for (const auto& vc : voices)
-                if (vc.active && vc.gate && vc.key == key && vc.note == noteCounter && ! vc.rendered)
-                {
-                    if (curved <= vc.velocityAmount) { keyVelocity[key] = velocity; return; }
-                    for (auto& w : voices)
-                        if (w.active && w.gate && w.key == key && w.note == noteCounter && ! w.rendered)
-                            w.velocity = velocity, w.velocityAmount = curved;
-                    keyVelocity[key] = velocity;
-                    return;
-                }
-        }
         keyVelocity[key] = velocity;
         const bool overlap = stackSize > 0;
-        pushKey (key);
+        pushKey (key); // (an off between the two hits took it out)
+        if (joinStrike (key, velocity)) return;
         const bool retrigger = mode() == VoiceMode::mono || ! overlap || ! voices[0].active || ! voices[0].gate;
         const uint32_t note = retrigger ? ++noteCounter : voices[0].note;
         for (int i = 0; i < maxVoices; ++i)

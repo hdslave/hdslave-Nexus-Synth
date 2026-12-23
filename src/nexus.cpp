@@ -120,15 +120,37 @@ bool pushValue (const clap_output_events* out, uint32_t time, clap_id id, double
 #include "sp16_clap.h"
 #endif
 
-// The values the page set, told to the host (its copy, its automation and its knobs follow). Retried if the queue is
-// full.
-void tellHost (Plugin& p, const clap_output_events* out, uint32_t time)
+// Drops from `rows` the parameters the host sets in `in`.
+[[gnu::noinline]] void dropHostRows (uint64_t (&rows)[RowBits::words], const clap_input_events* in)
 {
-    if (out == nullptr || ! p.outgoing.any())
+    const uint32_t count = in->size (in);
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        const auto* e = in->get (in, i);
+        if (e->space_id != CLAP_CORE_EVENT_SPACE_ID || e->type != CLAP_EVENT_PARAM_VALUE)
+            continue;
+        const int row = paramIndex (reinterpret_cast<const clap_event_param_value*> (e)->param_id);
+        if (row >= 0)
+            rows[row >> 6] &= ~(uint64_t (1) << (row & 63));
+    }
+}
+
+// The values the page set, told to the host (its copy, its automation and its knobs follow). Retried if the queue is
+// full. `in`: the host's events of this block or flush, not handled yet. A value it sets there is newer than the page's
+// and wins, so the page's is not told: the host would be left showing a value the plug-in no longer has. The rows are
+// taken before that is judged, so an edit the page makes from here on waits for the next call.
+void tellHost (Plugin& p, const clap_output_events* out, const clap_input_events* in, uint32_t time)
+{
+    if (! p.outgoing.any())
         return;
+    uint64_t taken[RowBits::words];
+    for (int w = 0; w < RowBits::words; ++w)
+        taken[w] = p.outgoing.word[w].exchange (0, std::memory_order_acquire);
+    if (in != nullptr)
+        dropHostRows (taken, in);
     for (int w = 0; w < RowBits::words; ++w)
     {
-        uint64_t rows = p.outgoing.word[w].exchange (0, std::memory_order_acquire);
+        uint64_t rows = taken[w];
         while (rows != 0)
         {
             const uint32_t row = (uint32_t) (w * 64 + __builtin_ctzll (rows));
@@ -326,6 +348,7 @@ void paramsFlush (const clap_plugin* plugin, const clap_input_events* in, const 
 #ifdef NEXUS_SP16
     p.editor.edits.send (p.host, in, out, [&] (clap_id id, float value) { applyEdit (p, id, value); });
 #endif
+    tellHost (p, out, in, 0);
     const uint32_t count = in != nullptr ? in->size (in) : 0;
     bool changed = false;
     p.engine.stamp (0);
@@ -337,7 +360,6 @@ void paramsFlush (const clap_plugin* plugin, const clap_input_events* in, const 
         handle (p, e); // active: queued for the next block; not active: set at once
         changed = true;
     }
-    tellHost (p, out, 0);
     if (changed)
         requestPaint (p);
 #ifdef NEXUS_SP16
@@ -629,7 +651,7 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
             if (v != p.applied[i])
                 p.applied[i] = v, p.engine.set ((uint32_t) i, v), p.valuesMoved = true;
         }
-    tellHost (p, process->out_events, 0);
+    tellHost (p, process->out_events, process->in_events, 0);
 
     const auto* in = process->in_events;
     const uint32_t count = in != nullptr ? in->size (in) : 0;
@@ -649,6 +671,9 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
     if ((p.valuesMoved || notes != p.shownNotes || sounding != p.shownSounding || sounding != 0)
         && ! p.editor.ticking.load (std::memory_order_relaxed))
         askRedraw (p);
+#endif
+#ifndef NEXUS_SP16
+    p.valuesMoved |= sounding != 0 && p.screen.resting(); // it came to rest while the host slept; the voices play on
 #endif
     if (p.valuesMoved || notes != p.shownNotes || sounding != p.shownSounding)
     {

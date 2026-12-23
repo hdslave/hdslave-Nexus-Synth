@@ -40,11 +40,17 @@ Built for the Akai MPC Sample running [Melodee](https://github.com/keremimo/melo
 
 The synthesis is Plaits' own open-source code (Émilie Gillet, MIT licence): all 24 engines, the internal decay envelope, the low-pass gate, and the output stage run natively at 48 kHz (as on the hardware module) and resample cleanly to the host rate so sound and tuning stay identical at 44.1, 48, or 96 kHz. A transparent soft limiter keeps eight resonant voices cleanly bounded.
 
-Hosts list it as **hdslave Nexus** (id `com.hdslave.nexus`, version 0.1.10). Not yet run on the MPC itself. An SP-16
-edition for DriftOS, version 0.1.10-sp16.3, is built from the same sources: see [Build for SP-16](#build-for-sp-16).
+Hosts list it as **hdslave Nexus** (id `com.hdslave.nexus`, version 0.1.12). Not yet run on the MPC itself. An SP-16
+edition for DriftOS, version 0.1.12-sp16.1, is built from the same sources: see [Build for SP-16](#build-for-sp-16).
 Version 0.1.10 keeps two notes of one key apart by their CLAP note ids: an older note's off, choke or expression
 leaves a newer note of the same key alone (the SP-16 edition did this first). hdslaveOS and MIDI send id -1, which
 never takes this path, so on the MPC nothing changes; no fingerprint moved.
+Version 0.1.12 (not released yet) fixes two crashes and three faults; no fingerprint moved:
+- The Wavetable and Waveshaping models could crash the host under fast modulation. Wave Terrain and Speech read past
+  their tables too, which was heard as jumps and bursts (`third_party/eurorack/NOTES.md`).
+- A key let go and pressed again in the frame of its strike went silent while it was held.
+- The page kept drawing after the host had put the plug-in to sleep in the middle of a release.
+- A parameter changed on the page and by the host in one block left the host showing the page's older value.
 
 ## Donate
 
@@ -226,7 +232,7 @@ Built and tested in Melodee's build image (Debian bookworm, g++ 12) in the Colim
     ./build.sh fingerprint-update   # only after a change meant to change the sound
     ./build.sh render        # build/render: plays a note script (see tests/render.cpp)
 
-- `tests/host.cpp` (354,064 checks):
+- `tests/host.cpp` (588,501 checks):
   - the description and ports
   - every parameter's text both ways, state, presets
   - A4 at 440 Hz at 22.05 to 96 kHz
@@ -252,6 +258,8 @@ Built and tested in Melodee's build image (Debian bookworm, g++ 12) in the Colim
     lowered, note-offs by CLAP note id, NOTES 2 holding two of four keys struck on one frame
   - a third review: the output within +-1 and untouched below about -2 dBFS, a held note's id still known after 32 more
     notes, chokes and All Sound Off fading within a block instead of stepping
+  - a key let go and pressed again in one frame; the vendored models' table lookups under hard modulation; the page
+    at rest once the host stops calling; a host value over the page's edit in the same block or flush
   - sleeping when silent
   - a Random LFO locked to the song's sixteenths: the same value on each as with a straight place, with the place up
     to 0.002 of a quarter off (also in parts), swing 60's ticks and run twice a block, at 127 and 40 BPM; a place
@@ -291,7 +299,7 @@ measured against rendered onsets). The reported tail is unbounded: at their long
 
 ## Build for SP-16
 
-The SP-16 edition, **0.1.10-sp16.3**, is the same engine, parameters, ids, presets and state as the MPC edition (one
+The SP-16 edition, **0.1.12-sp16.1**, is the same engine, parameters, ids, presets and state as the MPC edition (one
 CLAP id, `com.hdslave.nexus`), compiled with `NEXUS_SP16` for DriftOS on the SP-16: ARMv7-A, Cortex-A9, NEON, softfp,
 glibc 2.13, with libstdc++ and libgcc linked in. In place of the MPC page it has an SP-16 page (`org.sixteen.screen/2`,
 and `/1` for older hosts): a 780 × 285 panel in the MPC page's colours, with the same seven tabs, the six encoder
@@ -314,7 +322,7 @@ Not yet run on an SP-16.
 Built in the SP-16 toolchain image (`sp16-toolchain:gcc11-egl`) in the Colima `default` profile (`colima`):
 
     NEXUS_IMAGE=sp16-toolchain:gcc11-egl ./build.sh -j2 sp16-test sp16-preview
-    tools/package-sp16.sh ~/src/sp16plugins build/Nexus-sp16.clap build/Nexus-0.1.10-sp16.3.zip
+    tools/package-sp16.sh ~/src/sp16plugins build/Nexus-sp16.clap build/Nexus-0.1.12-sp16.1.zip
 
 - `make sp16` builds `build/Nexus-sp16.clap` for the unit; `make sp16-preview` an arm64 Linux copy for DriftOS's desktop
   preview, `build/preview/data/driftos/Plugins/Nexus.clap`.

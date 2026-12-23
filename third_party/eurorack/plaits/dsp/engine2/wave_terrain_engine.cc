@@ -89,6 +89,12 @@ inline float InterpolateIntegratedWave(
 
 #define DIFFERENTIATE_WAVE_DATA
 
+// Nexus: the path swings past +-1 when its pitch is modulated hard. Off the edge
+// of the terrain, the last wave and the last sample hold.
+inline int32_t Hold(int32_t i, int32_t last) {
+  return min(max(i, int32_t(0)), last);
+}
+
 // Lookup from the wavetable data re-interpreted as a terrain. :facepalm:
 inline float TerrainLookupWT(float x, float y, int bank) {
   const int table_size = 128;
@@ -97,25 +103,28 @@ inline float TerrainLookupWT(float x, float y, int bank) {
   const float sample = (y + 1.0f) * 0.5f * float(table_size);
   const float wt = (x + 1.0f) * 0.5f * float(num_waves - 1);
   
-  const int16_t* waves = wav_integrated_waves + \
-      bank * num_waves * table_size_full;
-  
   MAKE_INTEGRAL_FRACTIONAL(sample);
   MAKE_INTEGRAL_FRACTIONAL(wt);
+  
+  // Past the last wave of a bank comes the first wave of the next bank.
+  const int32_t last_wave = WAV_INTEGRATED_WAVES_SIZE / table_size_full - 1;
+  const int32_t wave = bank * num_waves + wt_integral;
+  const int16_t* waves = wav_integrated_waves + \
+      Hold(wave, last_wave) * table_size_full;
+  const int16_t* next_waves = wav_integrated_waves + \
+      Hold(wave + 1, last_wave) * table_size_full;
+  sample_integral = Hold(sample_integral, table_size_full - 3);
   
   float xy[2];
 #ifdef DIFFERENTIATE_WAVE_DATA
   const float value_scale = 1.0f / 1024.0f;
-  waves += wt_integral * table_size_full;
   xy[0] = InterpolateIntegratedWave(waves, sample_integral, sample_fractional);
-  waves += table_size_full;
-  xy[1] = InterpolateIntegratedWave(waves, sample_integral, sample_fractional);
+  xy[1] = InterpolateIntegratedWave(
+      next_waves, sample_integral, sample_fractional);
 #else
   const float value_scale = 1.0f / 32768.0f;
-  waves += wt_integral * table_size_full;
   xy[0] = InterpolateWave(waves, sample_integral, sample_fractional);
-  waves += table_size_full;
-  xy[1] = InterpolateWave(waves, sample_integral, sample_fractional);
+  xy[1] = InterpolateWave(next_waves, sample_integral, sample_fractional);
 #endif  // DIFFERENTIATE_WAVE_DATA
   return (xy[0] + (xy[1] - xy[0]) * wt_fractional) * value_scale;
 }
@@ -123,6 +132,14 @@ inline float TerrainLookupWT(float x, float y, int bank) {
 inline float Squash(float x, float a) {
   x *= a;
   return x / (1.0f + fabsf(x));
+}
+
+// Nexus: Sine reads before its table when the phase is negative.
+inline float SineAnyPhase(float phase) {
+  if (phase < 0.0f) {
+    phase += static_cast<float>(1 - static_cast<int32_t>(phase));
+  }
+  return Sine(phase);
 }
 
 inline float WaveTerrainEngine::Terrain(float x, float y, int terrain_index) {
@@ -228,7 +245,7 @@ void WaveTerrainEngine::Render(
       aux_s += y + z;
     }
     out[i] = kScale * out_s;
-    aux[i] = Sine(1.0f + 0.5f * kScale * aux_s);
+    aux[i] = SineAnyPhase(1.0f + 0.5f * kScale * aux_s);
   }
 }
 

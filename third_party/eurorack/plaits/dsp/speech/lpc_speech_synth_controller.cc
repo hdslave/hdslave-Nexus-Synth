@@ -249,6 +249,12 @@ void LPCSpeechSynthController::Render(
       playback_frame_ = -1;
       last_playback_frame_ = -1;
     }
+  } else if (playback_frame_ >= kLPCSpeechSynthNumPhonemes) {
+    // Nexus: from the word banks to the vowels in mid-word. The word's next
+    // frame is past the end of the phonemes: back to scanning the vowels, as a
+    // change of bank does.
+    playback_frame_ = -1;
+    last_playback_frame_ = -1;
   }
   
   const int num_frames = bank == -1

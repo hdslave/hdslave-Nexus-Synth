@@ -110,6 +110,9 @@ void WaveshapingEngine::Render(
     const int16_t* shape_2 = lookup_table_i16_table[shape_integral + 1];
     
     float ws_index = 127.0f * out[i] + 128.0f;
+    // Nexus: at a few Hz, a fast move of the pulse width makes the slope's
+    // correction so large that the index no longer fits an integer.
+    CONSTRAIN(ws_index, -2.0e9f, 2.0e9f);
     MAKE_INTEGRAL_FRACTIONAL(ws_index)
     ws_index_integral &= 255;
     
