@@ -45,12 +45,16 @@ edition for DriftOS, version 0.1.12-sp16.1, is built from the same sources: see 
 Version 0.1.10 keeps two notes of one key apart by their CLAP note ids: an older note's off, choke or expression
 leaves a newer note of the same key alone (the SP-16 edition did this first). hdslaveOS and MIDI send id -1, which
 never takes this path, so on the MPC nothing changes; no fingerprint moved.
-Version 0.1.12 (not released yet) fixes two crashes and three faults; no fingerprint moved:
+Version 0.1.12 (not released yet) fixes two crashes and four faults; one fingerprint moved, the filter modes changed
+under a held note:
 - The Wavetable and Waveshaping models could crash the host under fast modulation. Wave Terrain and Speech read past
   their tables too, which was heard as jumps and bursts (`third_party/eurorack/NOTES.md`).
 - A key let go and pressed again in the frame of its strike went silent while it was held.
 - The page kept drawing after the host had put the plug-in to sleep in the middle of a release.
 - A parameter changed on the page and by the host in one block left the host showing the page's older value.
+- A new model, filter mode or AMP mode, or a preset with one, clicked under a held note: the output cut from the old
+  sound to the new within a sample. What is missing at that step now falls away smoothly over 132 samples at 48 kHz
+  (2.75 ms), and a new model opens over the same time. Nothing plays twice, and the change comes no later.
 
 ## Donate
 
@@ -232,7 +236,7 @@ Built and tested in Melodee's build image (Debian bookworm, g++ 12) in the Colim
     ./build.sh fingerprint-update   # only after a change meant to change the sound
     ./build.sh render        # build/render: plays a note script (see tests/render.cpp)
 
-- `tests/host.cpp` (588,501 checks):
+- `tests/host.cpp` (734,202 checks):
   - the description and ports
   - every parameter's text both ways, state, presets
   - A4 at 440 Hz at 22.05 to 96 kHz
@@ -250,6 +254,8 @@ Built and tested in Melodee's build image (Debian bookworm, g++ 12) in the Colim
     the next note is the same, sample for sample, whatever model the voice played before, a 6-op one too; a 6-op
     note choked, silenced or with its model changed under it and back: the next two notes are the same, sample for
     sample, as in an instance that never played
+  - every model, and presets, filter modes and AMP modes, changed under held keys: no step beyond the sound's own, the
+    same at any block size, nothing left behind after All Sound Off
   - edges: values queued over a reset, a key replayed while it rings under NOTES, pedal notes let go before held
     keys, notes shorter than a block, a slide off a pedal-held voice, a glide set with its note, unison raised under
     Mono, the filter coming back in
@@ -278,10 +284,10 @@ Built and tested in Melodee's build image (Debian bookworm, g++ 12) in the Colim
 
 | Case | Instructions a block |
 |---|---|
-| Worst: eight 6-op FM voices, every route on, a resonant filter | 589,000 (about 12 % of one core) |
-| Pad: the Wavetable Pad, four notes | 239,600 |
-| Typical: the Saw Lead playing a line | 116,400 |
-| Silent | 10,500 |
+| Worst: eight 6-op FM voices, every route on, a resonant filter | 590,300 (about 12 % of one core) |
+| Pad: the Wavetable Pad, four notes | 241,400 |
+| Typical: the Saw Lead playing a line | 117,100 |
+| Silent | 10,900 |
 
 Eight voices of one model (eight keys held, `bench model:N`) cost from about 225,000 instructions a block (Chiptune,
 Speech: 4.7 % of a core) to 620,000 (Particle: 12.9 %); most models sit between 7 and 12 %.

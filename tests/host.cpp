@@ -1557,6 +1557,68 @@ void testModelSwitch()
         }
 }
 
+// A new model, preset, filter mode or amp mode under held keys: the output goes over smoothly. It cut from the old sound to
+// the new within a sample, a click. Measured as the largest step from one sample to the next in the 600 after the change,
+// against the largest the sound has without it, just before and once it has settled.
+void testChanges()
+{
+    using namespace ParamId;
+    const uint64_t at = 38400;
+    auto clicks = [&] (const std::string& name, const char* from, const char* to, std::vector<Cue> c, const std::vector<int>& keys) {
+        Instance a;
+        if (from != nullptr) CHECK (a.preset (from));
+        for (int key : keys) c.push_back (On (128, key));
+        std::vector<Cue> first, second;
+        for (auto cue : c) if (cue.frame < at) first.push_back (cue); else cue.frame -= at, second.push_back (cue);
+        auto l = a.render (at, first).l;
+        if (to != nullptr) CHECK (a.preset (to));
+        const auto after = a.render (9600, second).l;
+        l.insert (l.end(), after.begin(), after.end());
+        auto step = [&] (uint64_t b, uint64_t e) { return largestStep ({ l.begin() + (long) b, l.begin() + (long) e }); };
+        const double change = step (at - 1, at + 600), own = std::max (step (0, at), step (at + 600, l.size()));
+        const bool click = change > 0.02 && change > 2.6 * own;
+        if (click) std::printf ("  %s: a step of %.3f, %.1f times the sound's own\n", name.c_str(), change, change / std::max (own, 1e-6));
+        CHECK (! click);
+    };
+    for (int m = 0; m < modelCount; ++m)
+        for (int further : { 1, 5, 11, 17 })
+        {
+            const int to = (m + further) % modelCount;
+            clicks (std::string (modelChoices[m]) + " to " + modelChoices[to], nullptr, nullptr, { P (0, model, m), P (at, model, to) }, { 48, 55, 64 });
+        }
+    for (const char* from : { "pd-keys", "filter-bass", "drawbar-organ", "terrain-lead", "speech" })
+        for (const char* to : { "fm-bells", "formant-voice", "chord-stab", "noise-sweep", "wavetable-pad", "swarm-pad", "sizzle-closed", "saw-lead", "kick" })
+            clicks (std::string (from) + " to " + to, from, to, {}, { 48 });
+    for (const char* from : { "filter-bass", "saw-lead", "drawbar-organ", "modal-bell" })
+        for (int key : { 36, 43, 48, 55 })
+            for (int mode = 0; mode < 4; ++mode)
+            {
+                const std::string name = std::string (from) + ", key " + std::to_string (key);
+                if (mode < 3) clicks (name + ", filter " + std::to_string (mode), from, nullptr, { P (at, filterMode, mode) }, { key });
+                clicks (name + ", amp " + std::to_string (mode), from, nullptr, { P (at, ampMode, mode) }, { key });
+            }
+    // The same at any block size, with changes inside a block, on one frame and before the last one is through.
+    auto play = [&] (uint32_t size) {
+        Instance a;
+        return a.render (48000, { P (0, model, 6), P (0, cutoff, 0.5), P (0, resonance, 0.6), On (100, 48), On (100, 55), P (9001, model, 13), P (9001, filterMode, 1),
+                                  P (9040, model, 8), P (9100, filterMode, 2), P (9101, ampMode, Amp::drone), P (14000, model, 2), On (14003, 60),
+                                  P (20000, model, 21), Off (20001, 48), Off (20001, 55), Off (20001, 60), P (30000, model, 0), On (30001, 50) }, size);
+    };
+    const auto whole = play (512);
+    CHECK (finite (whole.l) && rms (whole.l, 9000, 20000) > 0.01);
+    for (uint32_t size : { 1u, 37u, 4096u })
+    {
+        const auto other = play (size);
+        CHECK (other.l == whole.l && other.r == whole.r);
+    }
+    // Nothing of the old sound stays behind: a change under a sounding voice, All Sound Off, and silence follows.
+    {
+        Instance a;
+        const auto out = a.render (24000, { P (0, model, 8), On (0, 48), P (9600, model, 21), Midi (9650, 0xb0, 120, 0) }).l;
+        CHECK (rms (out, 4800, 9600) > 0.01 && rms (out, 12000, 24000) == 0.0);
+    }
+}
+
 // Silent: the host may let it sleep; sounding: not.
 void testSleep()
 {
@@ -2252,6 +2314,7 @@ int main (int argc, char** argv)
     run ("third", testThird);
     run ("models", [&] { testModels (folder); });
     run ("modelswitch", testModelSwitch);
+    run ("changes", testChanges);
     run ("sleep", testSleep);
 #ifndef NEXUS_SP16
     run ("screen", [&] { testScreen (folder); });

@@ -66,6 +66,9 @@ class Oscillator {
     pw_ = 0.5f;
   }
 
+  // Nexus: where the pulse width stands.
+  float pw() const { return pw_; }
+
   template<OscillatorShape shape>
   void Render(float frequency, float pw, float* out, size_t size) {
     Render<shape, false, false>(frequency, pw, NULL, out, size);

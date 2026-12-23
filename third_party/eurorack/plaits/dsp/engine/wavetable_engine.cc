@@ -42,6 +42,13 @@ const int kNumWavesPerBank = 64;
 const int kNumWaves = 192;
 const int kNumCustomWaves = 15;
 
+// Nexus: a smoothed position can reach 7.0 (or a hair more) while it moves, and
+// its upper neighbour is then the 9th of 8 waves. The map has that neighbour,
+// a copy of the last one, in each row, column and (before the first bank, where
+// folding puts it) bank, so that no index needs to be held in the audio loop.
+const int kMapRow = 9;
+const int kMapBank = 9 * kMapRow;
+
 const size_t kTableSize = 128;
 const float kTableSizeF = float(kTableSize);
 
@@ -64,7 +71,7 @@ void WavetableEngine::Init(BufferAllocator* allocator) {
   diff_out_.Init();
   
   wave_map_ = allocator->Allocate<const int16_t*>(
-      kNumBanks * kNumWavesPerBank);
+      (1 + kNumBanks) * kMapBank);
 }
 
 void WavetableEngine::Reset() {
@@ -86,9 +93,16 @@ void WavetableEngine::LoadUserData(const uint8_t* user_data) {
         base = (const int16_t*)(user_data + 64);
         w = min(w - kNumWaves, kNumCustomWaves);
       }
-      wave_map_[i] = base + size_t(w) * (kTableSize + 4);
+      wave_map_[(1 + bank) * kMapBank + (wave >> 3) * kMapRow + (wave & 7)] =
+          base + size_t(w) * (kTableSize + 4);
     }
+    const int16_t** map = wave_map_ + (1 + bank) * kMapBank;
+    for (int y = 0; y < 8; ++y) {
+      map[y * kMapRow + 8] = map[y * kMapRow + 7];
+    }
+    copy(map + 7 * kMapRow, map + 8 * kMapRow, map + 8 * kMapRow);
   }
+  copy(wave_map_ + kMapBank, wave_map_ + 2 * kMapBank, wave_map_);
 }
 
 inline float Clamp(float x, float amount) {
@@ -106,16 +120,9 @@ inline float WavetableEngine::ReadWave(
     int phase_integral,
     float phase_fractional) {
   return InterpolateWaveHermite(
-      wave_map_[x + y * 8 + z * kNumWavesPerBank],
+      wave_map_[x + y * kMapRow + (1 + z) * kMapBank],
       phase_integral,
       phase_fractional);
-}
-
-// Nexus: a smoothed position can reach 7.0 (or a hair more) while it moves, and
-// its upper neighbour is then the 9th of 8 waves. Held to the last one, whose
-// weight is the (null) fractional part.
-inline int HoldToGrid(int i) {
-  return static_cast<int>(min(static_cast<uint32_t>(i), uint32_t(7)));
 }
 
 void WavetableEngine::Render(
@@ -182,12 +189,12 @@ void WavetableEngine::Render(
     MAKE_INTEGRAL_FRACTIONAL(p);
     
     {
-      int x0 = HoldToGrid(x_integral);
-      int x1 = HoldToGrid(x_integral + 1);
-      int y0 = HoldToGrid(y_integral);
-      int y1 = HoldToGrid(y_integral + 1);
-      int z0 = HoldToGrid(z_integral);
-      int z1 = HoldToGrid(z_integral + 1);
+      int x0 = x_integral;
+      int x1 = x_integral + 1;
+      int y0 = y_integral;
+      int y1 = y_integral + 1;
+      int z0 = z_integral;
+      int z1 = z_integral + 1;
       
       if (z0 >= 4) {
         z0 = 7 - z0;

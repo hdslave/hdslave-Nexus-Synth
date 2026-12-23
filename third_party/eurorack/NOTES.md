@@ -18,15 +18,19 @@
     key and velocity scaling. With some patches that note was silent.
 - Lookups that a modulated or smoothed value took past the end of a table. Every sample read inside the tables is as
   before:
-  - `plaits/dsp/engine/wavetable_engine.cc`: the row, column and bank of a wave are held to 0-7. A smoothed position
-    can reach 7.0 exactly while it moves; the wave after it was then looked up at entry 256 or later of the 256-entry
-    pointer table, and the host crashed. The table's allocation asked for 64 pointers where 256 are written, so it
-    ran on into the free part of the voice's RAM; it asks for 256.
-  - `plaits/dsp/engine/waveshaping_engine.cc`: the wavefolder's index is held to +-2e9 before it is made an integer.
-    At a few Hz, a fast move of the pulse width makes the slope oscillator's correction so large that the integer
-    saturated, the fraction left over was huge, and the read went far outside the table (a crash).
-  - `plaits/dsp/engine2/wave_terrain_engine.cc`: the wavetable terrain's wave and sample are held to the table, and
-    the AUX output's sine takes a negative phase (`SineAnyPhase`). The path swings past +-1 when its pitch jumps.
+  - `plaits/dsp/engine/wavetable_engine.cc`: the wave after the last one of a row, column or bank is that last one. A
+    smoothed position can reach 7.0 exactly while it moves; the wave after it was then looked up at entry 256 or later
+    of the 256-entry pointer table, and the host crashed. The table now has those neighbours as entries of its own (9
+    by 9 by 5, 405 pointers), filled when the model is chosen, so the audio loop holds no index. The allocation asked
+    for 64 pointers where 256 are written, so it ran on into the free part of the voice's RAM; it asks for all 405.
+  - `plaits/dsp/engine/waveshaping_engine.cc`: the wavefolder's index is kept in an integer's range. At a few Hz, a fast
+    move of the pulse width makes the slope oscillator's correction so large that the integer saturated, the fraction
+    left over was huge, and the read went far outside the table (a crash). Once a block, the width's move is compared
+    with the pitch (`Oscillator::pw()` in `plaits/dsp/oscillator/oscillator.h` is new for this); the samples are looked
+    at only after a move fast enough.
+  - `plaits/dsp/engine2/wave_terrain_engine.cc`: the wavetable terrain's wave and sample are held to the table (one
+    check for a lookup, the holding only off the edge), and the AUX output's sine takes a negative phase
+    (`SineAnyPhase`). The path swings past +-1 when its pitch jumps.
   - `plaits/dsp/speech/lpc_speech_synth_controller.cc`: when HARMONICS leaves the word banks for the vowels in
     mid-word, a word frame past the 15 phonemes ends the word, as a change of bank does. The frames after the phoneme
     table were played, up to 14 dB too loud.

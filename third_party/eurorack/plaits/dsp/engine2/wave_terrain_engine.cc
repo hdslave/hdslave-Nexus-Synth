@@ -109,11 +109,21 @@ inline float TerrainLookupWT(float x, float y, int bank) {
   // Past the last wave of a bank comes the first wave of the next bank.
   const int32_t last_wave = WAV_INTEGRATED_WAVES_SIZE / table_size_full - 1;
   const int32_t wave = bank * num_waves + wt_integral;
-  const int16_t* waves = wav_integrated_waves + \
-      Hold(wave, last_wave) * table_size_full;
-  const int16_t* next_waves = wav_integrated_waves + \
-      Hold(wave + 1, last_wave) * table_size_full;
-  sample_integral = Hold(sample_integral, table_size_full - 3);
+  const int32_t last_sample = table_size_full - 3;
+  const int16_t* waves;
+  const int16_t* next_waves;
+  // Negative values are larger than any limit, unsigned.
+  if (static_cast<uint32_t>(wave) < static_cast<uint32_t>(last_wave) &&
+      static_cast<uint32_t>(sample_integral) <= \
+          static_cast<uint32_t>(last_sample)) {
+    waves = wav_integrated_waves + wave * table_size_full;
+    next_waves = waves + table_size_full;
+  } else {
+    waves = wav_integrated_waves + Hold(wave, last_wave) * table_size_full;
+    next_waves = wav_integrated_waves + \
+        Hold(wave + 1, last_wave) * table_size_full;
+    sample_integral = Hold(sample_integral, last_sample);
+  }
   
   float xy[2];
 #ifdef DIFFERENTIATE_WAVE_DATA
