@@ -1261,6 +1261,18 @@ void testThird()
         if (older <= 0.01 || olderChoke <= 0.01)
             std::printf ("  an older id's end stopped the newer note: off %.6f, choke %.6f\n", older, olderChoke);
         CHECK (older > 0.01 && both < 1e-4 && plain < 1e-4 && olderChoke > 0.01 && newerChoke < 1e-4);
+#ifdef NEXUS_SP16
+        // The newer one's off ends it alone too: the key sounds until its last note ends, or an off without an id.
+        const double newer = late ({ OffId (960, 60, 11) }), last = late ({ OffId (960, 60, 11), OffId (1440, 60, 10) });
+        const double byIdOnly = late ({ OffId (960, -1, 11) }), byIdBoth = late ({ OffId (960, -1, 10), OffId (1440, -1, 11) });
+        const double three = late ({ OnId (720, 60, 12, 1.0), OffId (960, 60, 11), OffId (1440, 60, 12) });
+        const double threeEnd = late ({ OnId (720, 60, 12, 1.0), OffId (960, 60, 12), OffId (1200, 60, 10), OffId (1440, 60, 11) });
+        const double reused = late ({ OffId (960, 60, 11), OffId (1200, 60, 10), OnId (1440, 60, 10, 1.0), OffId (1920, 60, 10) });
+        const double wild = late ({ OffId (960, 60, 11), OffId (1440, 60, -1) }), every = late ({ OffId (960, -1, -1) });
+        if (newer <= 0.01) std::printf ("  the newer id's off stopped the older note: %.6f\n", newer);
+        CHECK (newer > 0.01 && byIdOnly > 0.01 && three > 0.01);
+        CHECK (last < 1e-4 && byIdBoth < 1e-4 && threeEnd < 1e-4 && reused < 1e-4 && wild < 1e-4 && every < 1e-4);
+#endif
     }
     // A choke and All Sound Off fade within a block instead of stepping to zero: at nine places along a 110 Hz cycle
     // (40 degrees apart), no sample-to-sample step past a quarter of the level (a cut at the crest steps the whole

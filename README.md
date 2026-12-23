@@ -40,7 +40,7 @@ Built for the Akai MPC Sample running [Melodee](https://github.com/keremimo/melo
 
 The synthesis is Plaits' own open-source code (Émilie Gillet, MIT licence): all 24 engines, the internal decay envelope, the low-pass gate, and the output stage run natively at 48 kHz (as on the hardware module) and resample cleanly to the host rate so sound and tuning stay identical at 44.1, 48, or 96 kHz. A transparent soft limiter keeps eight resonant voices cleanly bounded.
 
-Hosts list it as **hdslave Nexus** (id `com.hdslave.nexus`, version 0.1.10). Not yet run on the MPC itself. An SP-16
+Hosts list it as **hdslave Nexus** (id `com.hdslave.nexus`, version 0.1.11). Not yet run on the MPC itself. An SP-16
 edition for DriftOS, version 0.1.11-sp16.2, is built from the same sources: see [Build for SP-16](#build-for-sp-16).
 Version 0.1.10 keeps two notes of one key apart by their CLAP note ids: an older note's off, choke or expression
 leaves a newer note of the same key alone (the SP-16 edition did this first). hdslaveOS and MIDI send id -1, which
@@ -308,6 +308,8 @@ differ from the MPC edition (all keeping the same sound to the bit against the f
 - **Legato strikes a repeated key** (since 0.1.11-sp16.2). The held key played again, a new note with its own id,
   strikes and does not only take the voice over. A glide between two keys has no new strike, as on the MPC. No
   fingerprint moved.
+- **Notes of one key end one by one** (since 0.1.11-sp16.2). A pad played and lifted on the key of a held step ends
+  its own note only: the key sounds until the last note on it ends.
 - **Nothing of the MPC's page** (since 0.1.11-sp16.2): `melodee.screen/1` is not compiled in, and the ZIP holds the
   SP-16 guide and notices alone.
 

@@ -92,7 +92,44 @@ struct Plugin
     {
         int32_t of[128];
         NoteIds() { clear(); }
-        void clear() { std::fill (std::begin (of), std::end (of), -1); }
+        void clear()
+        {
+            std::fill (std::begin (of), std::end (of), -1);
+#ifdef NEXUS_SP16
+            unders = 0;
+#endif
+        }
+#ifdef NEXUS_SP16
+        // The notes still held on a key whose voices a newer note took over, oldest first: the newer one's off hands
+        // the key back to them, and only the last off releases it.
+        struct Under { int32_t id; int key; };
+        Under under[32];
+        int unders = 0;
+        void cover (int key)
+        {
+            if (of[key] < 0) return;
+            if (unders == 32) std::copy (under + 1, under + unders, under), --unders;
+            under[unders++] = { of[key], key };
+        }
+        void erase (int i) { std::copy (under + i + 1, under + unders, under + i), --unders; }
+        bool forgetUnder (int32_t id)
+        {
+            for (int i = 0; id >= 0 && i < unders; ++i)
+                if (under[i].id == id) return erase (i), true;
+            return false;
+        }
+        bool uncover (int key)
+        {
+            for (int i = unders - 1; i >= 0; --i)
+                if (under[i].key == key) return of[key] = under[i].id, erase (i), true;
+            return false;
+        }
+        void forgetKey (int key)
+        {
+            for (int i = unders - 1; i >= 0; --i)
+                if (under[i].key == key) erase (i);
+        }
+#endif
     } noteIds;
 };
 
@@ -204,11 +241,19 @@ void midi (Plugin& p, const uint8_t* data)
     {
         case 0x90:
             p.noteIds.of[a] = -1; // the key's note now has no CLAP id
+#ifdef NEXUS_SP16
+            p.noteIds.forgetKey (a);
+#endif
             if (b > 0) { p.engine.noteOn (a, (float) b / 127.0f); break; }
             [[fallthrough]];
         case 0x80: p.noteIds.of[a] = -1, p.engine.noteOff (a); break;
         case 0xa0: p.engine.polyPressure (a, (float) b / 127.0f); break;
-        case 0xb0: p.engine.controller (a, b); break;
+        case 0xb0:
+#ifdef NEXUS_SP16
+            if (a == 120 || a == 123) p.noteIds.unders = 0; // they end every note
+#endif
+            p.engine.controller (a, b);
+            break;
         case 0xd0: p.engine.pressure ((float) a / 127.0f); break;
         case 0xe0: p.engine.pitchBend (((float) ((b << 7) | a) - 8192.0f) / 8192.0f); break;
         default: break;
@@ -244,6 +289,21 @@ int keyOf (Plugin& p, const clap_event_note& n, bool forget)
     return -2;
 }
 
+#ifdef NEXUS_SP16
+// An off (or a note-on of velocity 0). A note with an id ends alone: the key sounds on while another of its notes is held.
+void noteOff (Plugin& p, const clap_event_note& n)
+{
+    if (p.noteIds.forgetUnder (n.note_id)) return;
+    const int key = keyOf (p, n, true);
+    if (key >= 0)
+    {
+        if (n.note_id >= 0 && p.noteIds.uncover (key)) return;
+        p.noteIds.forgetKey (key);
+    }
+    if (key != -2) p.engine.noteOff (key); // -1: every key
+}
+#endif
+
 void handle (Plugin& p, const clap_event_header* e)
 {
     if (e->space_id != CLAP_CORE_EVENT_SPACE_ID)
@@ -270,8 +330,7 @@ void handle (Plugin& p, const clap_event_header* e)
 #ifdef NEXUS_SP16
             if (! (n->velocity > 0.0))
             {
-                const int key = keyOf (p, *n, true);
-                if (key != -2) p.engine.noteOff (key);
+                noteOff (p, *n);
                 break;
             }
 #endif
@@ -282,6 +341,10 @@ void handle (Plugin& p, const clap_event_header* e)
                 if (n->note_id >= 0)
                     for (auto& id : p.noteIds.of)
                         if (id == n->note_id) id = -1;
+#ifdef NEXUS_SP16
+                p.noteIds.forgetUnder (n->note_id);
+                p.noteIds.cover (n->key);
+#endif
                 p.noteIds.of[n->key] = n->velocity > 0.0 ? n->note_id : -1;
                 if (n->velocity > 0.0) p.engine.noteOn (n->key, (float) std::min (1.0, n->velocity));
                 else p.engine.noteOff (n->key);
@@ -290,13 +353,24 @@ void handle (Plugin& p, const clap_event_header* e)
         }
         case CLAP_EVENT_NOTE_OFF:
         {
+#ifdef NEXUS_SP16
+            noteOff (p, *reinterpret_cast<const clap_event_note*> (e));
+#else
             const int key = keyOf (p, *reinterpret_cast<const clap_event_note*> (e), true);
             if (key != -2) p.engine.noteOff (key); // -1: every key
+#endif
             break;
         }
         case CLAP_EVENT_NOTE_CHOKE:
         {
-            const int key = keyOf (p, *reinterpret_cast<const clap_event_note*> (e), true);
+            const auto& n = *reinterpret_cast<const clap_event_note*> (e);
+#ifdef NEXUS_SP16
+            if (p.noteIds.forgetUnder (n.note_id)) break;
+#endif
+            const int key = keyOf (p, n, true);
+#ifdef NEXUS_SP16
+            if (key >= 0) p.noteIds.forgetKey (key); // its notes shared the voices this silences
+#endif
             if (key != -2) p.engine.choke (key);
             break;
         }
