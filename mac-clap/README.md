@@ -9,6 +9,12 @@ Separate desktop CLAP build of **hdslave Nexus** for **FL Studio** (2024+) and a
 
 **Velocity to Timbre** is on the **Voice & Filter** tile as **VEL>TIM** in version 0.1.4. Drag the control to set the signed amount. It starts at 0%.
 
+After 0.1.11, for the next version: a panel edit or a learned controller, and a value the host sets later in the same
+block for that parameter, left the host showing the older value while Nexus played the host's. The host is no longer
+told the older one (the MPC build's 0.1.12 fix). After a state the host loads, it is asked to read the values again. The
+models' lookups stay inside their tables, as in the MPC build, whose Plaits sources this one compiles, and a pressure
+that is not a number is ignored. `host_test` checks all of these.
+
 ## hdslave plug-in license
 
 You may use these plug-ins to make, perform, record and sell music, including paid client work, without royalties or credit to hdslave. You may share complete, unchanged official releases for free with their notices intact. Selling the software, including it in a paid product or subscription, or distributing a modified version requires prior written permission from hdslave. Third-party components keep their own licenses. [Full plug-in license](../LICENSE.txt).

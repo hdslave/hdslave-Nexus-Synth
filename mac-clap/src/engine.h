@@ -370,7 +370,11 @@ public:
     void choke (int key) { push (Ev { 0, Ev::choke, (uint8_t) (key < 0 || key > 127 ? 255 : key), 0, 0.0f, 0.0 }); }
     void controller (int number, int amount) { push (Ev { 0, Ev::cc, (uint8_t) (number & 127), (uint16_t) (amount & 127), 0.0f, 0.0 }); }
     void pitchBend (float amount) { push (Ev { 0, Ev::bend, 0, 0, std::clamp (amount, -1.0f, 1.0f), 0.0 }); }
-    void polyPressure (int key, float amount) { push (Ev { 0, Ev::polyAt, (uint8_t) (key & 127), 0, std::clamp (amount, 0.0f, 1.0f), 0.0 }); }
+    void polyPressure (int key, float amount)
+    {
+        if (! std::isfinite (amount)) return;
+        push (Ev { 0, Ev::polyAt, (uint8_t) (key & 127), 0, std::clamp (amount, 0.0f, 1.0f), 0.0 });
+    }
     void pressure (float amount) { push (Ev { 0, Ev::chanAt, 0, 0, std::clamp (amount, 0.0f, 1.0f), 0.0 }); }
     // The host's transport at the block's start (beats from the song's top).
     void transport (bool isPlaying, double beats, double bpm)
