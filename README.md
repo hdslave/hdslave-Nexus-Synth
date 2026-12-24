@@ -338,8 +338,9 @@ Built in the SP-16 toolchain image (`sp16-toolchain:gcc11-egl`) in the Colima `d
     tools/package-sp16.sh ~/src/sp16plugins
 
 - `make sp16` builds `build/Nexus-sp16.clap` for the unit; `make sp16-preview` an arm64 Linux copy for DriftOS's desktop
-  preview, `build/preview/data/driftos/Plugins/Nexus.clap`. `tools/package-sp16.sh` writes the stick ZIP,
-  `build/Nexus-<version>-SP-16.zip`.
+  preview, `build/preview/data/driftos/Plugins/Nexus.clap`. `tools/package-sp16.sh` writes the release ZIP,
+  `build/Nexus-<version>-SP-16.zip`. Its contents, `Nexus.clap` and the `Nexus` folder with the guide and licences, are
+  dragged into the stick's `Plugins` folder.
 - `make sp16-test` checks the unit binary's glibc versions (`sp16-check-glibc`) and runs, under `qemu-arm -cpu
   cortex-a9` with the SP-16 sysroot:
   - `tests/sp16.cpp`: the 29 encoder pages (every parameter on one, no id twice in a page); a drag in all four
