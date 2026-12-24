@@ -1,6 +1,6 @@
 # hdslave Nexus
 
-**Downloads** · [SP-16 0.1.11-sp16.1](https://github.com/hdslave/hdslave-Nexus-Synth/releases/download/sp16-v0.1.11-sp16.1/Nexus-0.1.11-sp16.1-SP-16.zip) · [MPC Sample 0.1.11](https://github.com/hdslave/hdslave-Nexus-Synth/releases/download/v0.1.11/hdslave-Nexus-MPC-Sample-v0.1.11.zip)
+**Downloads** · [SP-16 0.1.11-sp16.1](https://github.com/hdslave/hdslave-Nexus-Synth/releases/download/sp16-v0.1.11-sp16.1/Nexus-0.1.11-sp16.1-SP-16.zip) · [MPC Sample 0.1.12](https://github.com/hdslave/hdslave-Nexus-Synth/releases/download/v0.1.12/hdslave-Nexus-MPC-Sample-v0.1.12.zip)
 
 **Current release 0.1.11** with SP-16 build 0.1.11-sp16.1. Deep Kick, Dry Snare, Sizzle Closed and Sizzle Open add four analog drum sounds.
 
@@ -45,7 +45,7 @@ edition for DriftOS, version 0.1.12-sp16.2, is built from the same sources: see 
 Version 0.1.10 keeps two notes of one key apart by their CLAP note ids: an older note's off, choke or expression
 leaves a newer note of the same key alone (the SP-16 edition did this first). hdslaveOS and MIDI send id -1, which
 never takes this path, so on the MPC nothing changes; no fingerprint moved.
-Version 0.1.12 (not released yet) fixes two crashes and four faults; one fingerprint moved, the filter modes changed
+Version 0.1.12 (not yet run on the MPC) fixes two crashes and four faults; one fingerprint moved, the filter modes changed
 under a held note:
 - The Wavetable and Waveshaping models could crash the host under fast modulation. Wave Terrain and Speech read past
   their tables too, which was heard as jumps and bursts (`third_party/eurorack/NOTES.md`).
