@@ -1,5 +1,7 @@
 # hdslave Nexus — macOS (and Windows) Desktop CLAP Plug-in
 
+**Desktop 0.1.11** · Mac [CLAP](https://github.com/hdslave/hdslave-Nexus-Synth/releases/download/desktop-v0.1.11/Nexus-0.1.11-macOS-universal-CLAP.zip) · Windows [CLAP](https://github.com/hdslave/hdslave-Nexus-Synth/releases/download/desktop-v0.1.11/Nexus-0.1.11-Windows-x64-CLAP.zip)
+
 Separate desktop CLAP build of **hdslave Nexus** for **FL Studio** (2024+) and any other CLAP host on macOS (Apple Silicon / Intel) and Windows (x64).
 
 ![Nexus macro oscillator, envelopes and modulation pages during playback](assets/desktop-preview.webp)
